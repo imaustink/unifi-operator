@@ -1,0 +1,7 @@
+## Append samples of your project ##
+resources:
+- unifi_v1alpha1_unificontroller.yaml
+- unifi_v1alpha1_portforward.yaml
+- unifi_v1alpha1_wirelessnetwork.yaml
+- unifi_v1alpha1_network.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples

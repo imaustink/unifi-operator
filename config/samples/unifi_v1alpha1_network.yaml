@@ -1,0 +1,14 @@
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: Network
+metadata:
+  name: iot
+spec:
+  controllerRef:
+    name: home
+  name: IoT
+  vlan: 20
+  subnet: 192.168.20.1/24
+  dhcp:
+    # start/stop default to .6 - .254 for a /24
+    dnsServers: [1.1.1.1, 9.9.9.9]
+  internetAccess: true

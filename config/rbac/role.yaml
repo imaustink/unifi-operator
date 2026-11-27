@@ -1,0 +1,53 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: manager-role
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - unifi.imaustink.github.io
+  resources:
+  - networks
+  - portforwards
+  - wirelessnetworks
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - unifi.imaustink.github.io
+  resources:
+  - networks/finalizers
+  - portforwards/finalizers
+  - wirelessnetworks/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - unifi.imaustink.github.io
+  resources:
+  - networks/status
+  - portforwards/status
+  - unificontrollers/status
+  - wirelessnetworks/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - unifi.imaustink.github.io
+  resources:
+  - unificontrollers
+  verbs:
+  - get
+  - list
+  - watch

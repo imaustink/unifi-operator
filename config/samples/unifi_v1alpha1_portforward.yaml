@@ -1,0 +1,12 @@
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: PortForward
+metadata:
+  name: https-ingress
+spec:
+  controllerRef:
+    name: home
+  protocol: tcp
+  wanPort: "443"
+  forwardIP: 192.168.1.50
+  forwardPort: "443"
+  # deletionPolicy: Orphan   # keep the rule in UniFi if this resource is deleted

@@ -1,0 +1,298 @@
+// Package unifi is a small client for the UniFi Network application's REST API.
+//
+// It targets the "classic" Network API (/api/s/<site>/rest/<collection>) which
+// covers every configurable object (networks, WLANs, port forwards, firewall,
+// ...). Authentication uses an API key (X-API-KEY), supported on UniFi OS
+// consoles running Network 9.0 or later.
+//
+// Objects are handled as untyped maps on purpose: the operator only owns the
+// fields it sets, and every other field the controller returns is round-tripped
+// unchanged on update. That keeps the operator forward compatible with new
+// controller versions without having to model the full schema.
+package unifi
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Object is a single UniFi configuration object as returned by the API.
+type Object map[string]any
+
+// ID returns the object's _id.
+func (o Object) ID() string { s, _ := o["_id"].(string); return s }
+
+// Name returns the object's name.
+func (o Object) Name() string { s, _ := o["name"].(string); return s }
+
+// APIStyle selects the URL layout of the controller.
+type APIStyle string
+
+const (
+	// APIStyleUnifiOS is a UniFi OS console (UDM, UCG, UDR, UX, Cloud Key Gen2+, ...).
+	// The Network application lives under /proxy/network.
+	APIStyleUnifiOS APIStyle = "UnifiOS"
+	// APIStyleStandalone is the self-hosted Network application (no /proxy/network prefix).
+	APIStyleStandalone APIStyle = "Standalone"
+)
+
+// Config configures a Client.
+type Config struct {
+	// BaseURL of the console, e.g. https://192.168.1.1
+	BaseURL string
+	// Site is the site *name* (the short id in the URL, "default" for most setups).
+	Site               string
+	APIKey             string
+	APIStyle           APIStyle
+	InsecureSkipVerify bool
+	Timeout            time.Duration
+	// HTTPClient overrides the HTTP client (tests).
+	HTTPClient *http.Client
+}
+
+// Client talks to one site of one UniFi Network application.
+type Client struct {
+	base   *url.URL
+	site   string
+	apiKey string
+	prefix string
+	http   *http.Client
+}
+
+// New creates a Client.
+func New(cfg Config) (*Client, error) {
+	if cfg.BaseURL == "" {
+		return nil, errors.New("unifi: base URL is required")
+	}
+	if cfg.APIKey == "" {
+		return nil, errors.New("unifi: API key is required")
+	}
+	u, err := url.Parse(strings.TrimRight(cfg.BaseURL, "/"))
+	if err != nil {
+		return nil, fmt.Errorf("unifi: invalid base URL: %w", err)
+	}
+	site := cfg.Site
+	if site == "" {
+		site = "default"
+	}
+	prefix := "/proxy/network"
+	if cfg.APIStyle == APIStyleStandalone {
+		prefix = ""
+	}
+	hc := cfg.HTTPClient
+	if hc == nil {
+		timeout := cfg.Timeout
+		if timeout == 0 {
+			timeout = 30 * time.Second
+		}
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		// Consoles ship self-signed certificates; users opt in explicitly.
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: cfg.InsecureSkipVerify} //nolint:gosec
+		hc = &http.Client{Timeout: timeout, Transport: tr}
+	}
+	return &Client{base: u, site: site, apiKey: cfg.APIKey, prefix: prefix, http: hc}, nil
+}
+
+// APIError is returned when the controller rejects a request.
+type APIError struct {
+	StatusCode int
+	Code       string // meta.rc or v2 "code"
+	Message    string // meta.msg or v2 "message", e.g. api.err.InvalidPayload
+	Method     string
+	Path       string
+}
+
+func (e *APIError) Error() string {
+	msg := e.Message
+	if msg == "" {
+		msg = http.StatusText(e.StatusCode)
+	}
+	return fmt.Sprintf("unifi: %s %s: %d %s", e.Method, e.Path, e.StatusCode, msg)
+}
+
+// ErrNotFound is returned (wrapped) when an object does not exist.
+var ErrNotFound = errors.New("unifi: object not found")
+
+// IsNotFound reports whether err means the object does not exist.
+func IsNotFound(err error) bool {
+	if errors.Is(err, ErrNotFound) {
+		return true
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		if apiErr.StatusCode == http.StatusNotFound {
+			return true
+		}
+		switch apiErr.Message {
+		case "api.err.IdInvalid", "api.err.ObjectNotFound", "api.err.NotFound":
+			return true
+		}
+	}
+	return false
+}
+
+type envelope struct {
+	Meta struct {
+		RC  string `json:"rc"`
+		Msg string `json:"msg"`
+	} `json:"meta"`
+	Data []Object `json:"data"`
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body any, out any) error {
+	u := *c.base
+	u.Path = c.base.Path + c.prefix + path
+
+	var rdr io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rdr = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), rdr)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-API-KEY", c.apiKey)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("unifi: %s %s: %w", method, path, err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return err
+	}
+
+	if resp.StatusCode >= 300 {
+		apiErr := &APIError{StatusCode: resp.StatusCode, Method: method, Path: path}
+		var env envelope
+		var v2 struct{ Code, Message string }
+		if json.Unmarshal(raw, &env) == nil && env.Meta.Msg != "" {
+			apiErr.Code, apiErr.Message = env.Meta.RC, env.Meta.Msg
+		} else if json.Unmarshal(raw, &v2) == nil {
+			apiErr.Code, apiErr.Message = v2.Code, v2.Message
+		}
+		return apiErr
+	}
+	if out == nil || len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("unifi: %s %s: decoding response: %w", method, path, err)
+	}
+	if env, ok := out.(*envelope); ok && env.Meta.RC != "" && env.Meta.RC != "ok" {
+		return &APIError{StatusCode: resp.StatusCode, Code: env.Meta.RC, Message: env.Meta.Msg, Method: method, Path: path}
+	}
+	return nil
+}
+
+func (c *Client) sitePath(format string, args ...any) string {
+	return "/api/s/" + url.PathEscape(c.site) + fmt.Sprintf(format, args...)
+}
+
+// List returns all objects of a REST collection, e.g. "portforward", "wlanconf", "networkconf".
+func (c *Client) List(ctx context.Context, collection string) ([]Object, error) {
+	var env envelope
+	if err := c.do(ctx, http.MethodGet, c.sitePath("/rest/%s", collection), nil, &env); err != nil {
+		return nil, err
+	}
+	return env.Data, nil
+}
+
+// Get returns a single object by id.
+func (c *Client) Get(ctx context.Context, collection, id string) (Object, error) {
+	var env envelope
+	if err := c.do(ctx, http.MethodGet, c.sitePath("/rest/%s/%s", collection, url.PathEscape(id)), nil, &env); err != nil {
+		return nil, err
+	}
+	if len(env.Data) == 0 {
+		return nil, fmt.Errorf("%s/%s: %w", collection, id, ErrNotFound)
+	}
+	return env.Data[0], nil
+}
+
+// Create creates an object and returns it as stored by the controller.
+func (c *Client) Create(ctx context.Context, collection string, obj Object) (Object, error) {
+	var env envelope
+	if err := c.do(ctx, http.MethodPost, c.sitePath("/rest/%s", collection), obj, &env); err != nil {
+		return nil, err
+	}
+	if len(env.Data) == 0 {
+		return nil, fmt.Errorf("unifi: create %s returned no object", collection)
+	}
+	return env.Data[0], nil
+}
+
+// Update replaces an object and returns it as stored by the controller.
+func (c *Client) Update(ctx context.Context, collection, id string, obj Object) (Object, error) {
+	var env envelope
+	if err := c.do(ctx, http.MethodPut, c.sitePath("/rest/%s/%s", collection, url.PathEscape(id)), obj, &env); err != nil {
+		return nil, err
+	}
+	if len(env.Data) == 0 {
+		return obj, nil
+	}
+	return env.Data[0], nil
+}
+
+// Delete deletes an object. Deleting a missing object is not an error.
+func (c *Client) Delete(ctx context.Context, collection, id string) error {
+	err := c.do(ctx, http.MethodDelete, c.sitePath("/rest/%s/%s", collection, url.PathEscape(id)), nil, &envelope{})
+	if IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// SysInfo returns controller information; used as a health check.
+func (c *Client) SysInfo(ctx context.Context) (Object, error) {
+	var env envelope
+	if err := c.do(ctx, http.MethodGet, c.sitePath("/stat/sysinfo"), nil, &env); err != nil {
+		return nil, err
+	}
+	if len(env.Data) == 0 {
+		return Object{}, nil
+	}
+	return env.Data[0], nil
+}
+
+// APGroups lists the site's AP groups (v2 API). WLANs must be bound to at least one.
+func (c *Client) APGroups(ctx context.Context) ([]Object, error) {
+	var out []Object
+	if err := c.do(ctx, http.MethodGet, "/v2/api/site/"+url.PathEscape(c.site)+"/apgroups", nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// FindByName returns the objects in a collection with the given name.
+func (c *Client) FindByName(ctx context.Context, collection, name string) ([]Object, error) {
+	all, err := c.List(ctx, collection)
+	if err != nil {
+		return nil, err
+	}
+	var out []Object
+	for _, o := range all {
+		if o.Name() == name {
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}

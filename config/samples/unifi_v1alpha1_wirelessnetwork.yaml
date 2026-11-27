@@ -1,0 +1,18 @@
+# kubectl create secret generic iot-wifi --from-literal=passphrase='<8-63 chars>'
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: WirelessNetwork
+metadata:
+  name: iot
+spec:
+  controllerRef:
+    name: home
+  name: Things          # SSID
+  security: wpapsk
+  wpaMode: wpa2-wpa3
+  passphraseSecretRef:
+    name: iot-wifi
+    key: passphrase
+  networkRef:
+    name: iot           # the Network resource above; or networkName: Default
+  band: 2g
+  clientIsolation: true

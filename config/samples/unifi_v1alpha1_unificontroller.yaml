@@ -1,0 +1,14 @@
+# Create the API key in UniFi OS: Settings > Control Plane > Integrations > Create API Key, then:
+#   kubectl create secret generic unifi-api --from-literal=api-key=<key>
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: UnifiController
+metadata:
+  name: home
+spec:
+  url: https://192.168.1.1
+  site: default
+  apiKeySecretRef:
+    name: unifi-api
+    key: api-key
+  insecureSkipVerify: true   # consoles ship self-signed certificates
+  syncInterval: 10m
