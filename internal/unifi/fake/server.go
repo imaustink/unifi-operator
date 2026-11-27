@@ -13,7 +13,9 @@ import (
 )
 
 // Server is an in-memory UniFi Network application behind a UniFi OS proxy.
+// It implements http.Handler; NewServer also starts it on a test listener.
 type Server struct {
+	// Server is set by NewServer only.
 	*httptest.Server
 	APIKey string
 	// HideSecrets strips x_* fields (passphrases) from responses, like controllers
@@ -27,9 +29,16 @@ type Server struct {
 	Requests map[string]int
 }
 
-// NewServer starts a fake controller serving site "default" with a default AP
-// group, user group and LAN network, mirroring a factory-reset console.
+// NewServer starts a fake controller on a local test listener. Call Close when done.
 func NewServer(apiKey string) *Server {
+	s := New(apiKey)
+	s.Server = httptest.NewServer(s)
+	return s
+}
+
+// New returns a fake controller serving site "default" with a default AP group,
+// user group and LAN network, mirroring a factory-reset console.
+func New(apiKey string) *Server {
 	s := &Server{
 		APIKey:      apiKey,
 		collections: map[string]map[string]map[string]any{},
@@ -40,9 +49,11 @@ func NewServer(apiKey string) *Server {
 	}
 	s.Seed("usergroup", map[string]any{"_id": "usergroup-default", "name": "Default", "attr_hidden_id": "Default"})
 	s.Seed("networkconf", map[string]any{"_id": "net-default", "name": "Default", "purpose": "corporate", "attr_hidden_id": "LAN", "ip_subnet": "192.168.1.1/24"})
-	s.Server = httptest.NewServer(http.HandlerFunc(s.handle))
 	return s
 }
+
+// ServeHTTP implements http.Handler.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handle(w, r) }
 
 // Seed inserts an object into site "default" without going through the API.
 func (s *Server) Seed(collection string, obj map[string]any) string {

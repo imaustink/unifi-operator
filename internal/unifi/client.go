@@ -204,7 +204,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 }
 
 func (c *Client) sitePath(format string, args ...any) string {
-	return "/api/s/" + url.PathEscape(c.site) + fmt.Sprintf(format, args...)
+	return "/api/s/" + c.site + fmt.Sprintf(format, args...)
 }
 
 // List returns all objects of a REST collection, e.g. "portforward", "wlanconf", "networkconf".
@@ -219,7 +219,7 @@ func (c *Client) List(ctx context.Context, collection string) ([]Object, error) 
 // Get returns a single object by id.
 func (c *Client) Get(ctx context.Context, collection, id string) (Object, error) {
 	var env envelope
-	if err := c.do(ctx, http.MethodGet, c.sitePath("/rest/%s/%s", collection, url.PathEscape(id)), nil, &env); err != nil {
+	if err := c.do(ctx, http.MethodGet, c.sitePath("/rest/%s/%s", collection, id), nil, &env); err != nil {
 		return nil, err
 	}
 	if len(env.Data) == 0 {
@@ -243,7 +243,7 @@ func (c *Client) Create(ctx context.Context, collection string, obj Object) (Obj
 // Update replaces an object and returns it as stored by the controller.
 func (c *Client) Update(ctx context.Context, collection, id string, obj Object) (Object, error) {
 	var env envelope
-	if err := c.do(ctx, http.MethodPut, c.sitePath("/rest/%s/%s", collection, url.PathEscape(id)), obj, &env); err != nil {
+	if err := c.do(ctx, http.MethodPut, c.sitePath("/rest/%s/%s", collection, id), obj, &env); err != nil {
 		return nil, err
 	}
 	if len(env.Data) == 0 {
@@ -254,7 +254,7 @@ func (c *Client) Update(ctx context.Context, collection, id string, obj Object) 
 
 // Delete deletes an object. Deleting a missing object is not an error.
 func (c *Client) Delete(ctx context.Context, collection, id string) error {
-	err := c.do(ctx, http.MethodDelete, c.sitePath("/rest/%s/%s", collection, url.PathEscape(id)), nil, &envelope{})
+	err := c.do(ctx, http.MethodDelete, c.sitePath("/rest/%s/%s", collection, id), nil, &envelope{})
 	if IsNotFound(err) {
 		return nil
 	}
@@ -276,7 +276,7 @@ func (c *Client) SysInfo(ctx context.Context) (Object, error) {
 // APGroups lists the site's AP groups (v2 API). WLANs must be bound to at least one.
 func (c *Client) APGroups(ctx context.Context) ([]Object, error) {
 	var out []Object
-	if err := c.do(ctx, http.MethodGet, "/v2/api/site/"+url.PathEscape(c.site)+"/apgroups", nil, &out); err != nil {
+	if err := c.do(ctx, http.MethodGet, "/v2/api/site/"+c.site+"/apgroups", nil, &out); err != nil {
 		return nil, err
 	}
 	return out, nil

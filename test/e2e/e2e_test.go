@@ -1,339 +1,426 @@
 //go:build e2e
-// +build e2e
 
-/*
-Copyright 2026.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
-
+// Package e2e installs the Helm chart into a real cluster, points the operator at
+// an in-cluster fake UniFi API, and drives every resource kind through its
+// lifecycle. Run it with `make test-e2e` (ferry) or see hack/e2e.sh.
+//
+// Required environment: E2E_CONTEXT, E2E_OPERATOR_IMAGE, E2E_FAKE_IMAGE.
+// Optional: E2E_NAMESPACE (default unifi-e2e), E2E_KEEP=1 to leave resources behind.
 package e2e
 
 import (
+	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
 	"time"
-
-	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
-
-	"github.com/imaustink/unifi-operator/test/utils"
 )
 
-// namespace where the project is deployed in
-const namespace = "unifi-operator-system"
+const apiKey = "e2e-api-key"
 
-// serviceAccountName created for the project
-const serviceAccountName = "unifi-operator-controller-manager"
+var (
+	kubeContext   = os.Getenv("E2E_CONTEXT")
+	namespace     = envOr("E2E_NAMESPACE", "unifi-e2e")
+	operatorImage = os.Getenv("E2E_OPERATOR_IMAGE")
+	fakeImage     = os.Getenv("E2E_FAKE_IMAGE")
+)
 
-// metricsServiceName is the name of the metrics service of the project
-const metricsServiceName = "unifi-operator-controller-manager-metrics-service"
+func envOr(k, d string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return d
+}
 
-// metricsRoleBindingName is the name of the RBAC that will be created to allow get the metrics data
-const metricsRoleBindingName = "unifi-operator-metrics-binding"
+func run(t *testing.T, stdin string, name string, args ...string) string {
+	t.Helper()
+	out, err := tryRun(stdin, name, args...)
+	if err != nil {
+		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
+	}
+	return out
+}
 
-var _ = Describe("Manager", Ordered, func() {
-	var controllerPodName string
+func tryRun(stdin string, name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	var buf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &buf, &buf
+	err := cmd.Run()
+	return buf.String(), err
+}
 
-	// Before running the tests, set up the environment by creating the namespace,
-	// enforce the restricted security policy to the namespace, installing CRDs,
-	// and deploying the controller.
-	BeforeAll(func() {
-		By("creating manager namespace")
-		cmd := exec.Command("kubectl", "create", "ns", namespace)
-		_, err := utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred(), "Failed to create namespace")
+func kubectl(t *testing.T, args ...string) string {
+	t.Helper()
+	return run(t, "", "kubectl", append([]string{"--context", kubeContext, "-n", namespace}, args...)...)
+}
 
-		By("labeling the namespace to enforce the restricted security policy")
-		cmd = exec.Command("kubectl", "label", "--overwrite", "ns", namespace,
-			"pod-security.kubernetes.io/enforce=restricted")
-		_, err = utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred(), "Failed to label namespace with restricted policy")
+func apply(t *testing.T, manifest string) {
+	t.Helper()
+	run(t, manifest, "kubectl", "--context", kubeContext, "-n", namespace, "apply", "-f", "-")
+}
 
-		By("installing CRDs")
-		cmd = exec.Command("make", "install")
-		_, err = utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred(), "Failed to install CRDs")
+// eventually polls fn until it returns nil or the timeout elapses.
+func eventually(t *testing.T, timeout time.Duration, what string, fn func() error) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var err error
+	for time.Now().Before(deadline) {
+		if err = fn(); err == nil {
+			return
+		}
+		time.Sleep(2 * time.Second)
+	}
+	t.Fatalf("timed out after %s waiting for %s: %v", timeout, what, err)
+}
 
-		By("deploying the controller-manager")
-		cmd = exec.Command("make", "deploy", fmt.Sprintf("IMG=%s", managerImage))
-		_, err = utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred(), "Failed to deploy the controller-manager")
+func jsonpath(kind, name, path string) (string, error) {
+	return tryRun("", "kubectl", "--context", kubeContext, "-n", namespace, "get", kind, name, "-o", "jsonpath="+path)
+}
+
+func waitReady(t *testing.T, kind, name string) {
+	t.Helper()
+	eventually(t, 2*time.Minute, kind+"/"+name+" Ready", func() error {
+		s, err := jsonpath(kind, name, `{.status.conditions[?(@.type=="Ready")].status}`)
+		if err != nil || s != "True" {
+			msg, _ := jsonpath(kind, name, `{.status.conditions[?(@.type=="Ready")].message}`)
+			return fmt.Errorf("ready=%q: %s", s, msg)
+		}
+		return nil
 	})
+}
 
-	// After all tests have been executed, clean up by undeploying the controller, uninstalling CRDs,
-	// and deleting the namespace.
-	AfterAll(func() {
-		By("cleaning up the curl pod for metrics")
-		cmd := exec.Command("kubectl", "delete", "pod", "curl-metrics", "-n", namespace)
-		_, _ = utils.Run(cmd)
+// fakeAPI talks to the in-cluster fake UniFi through a kubectl port-forward.
+type fakeAPI struct {
+	base string
+	stop func()
+}
 
-		By("undeploying the controller-manager")
-		cmd = exec.Command("make", "undeploy")
-		_, _ = utils.Run(cmd)
-
-		By("uninstalling CRDs")
-		cmd = exec.Command("make", "uninstall")
-		_, _ = utils.Run(cmd)
-
-		By("removing manager namespace")
-		cmd = exec.Command("kubectl", "delete", "ns", namespace)
-		_, _ = utils.Run(cmd)
-	})
-
-	// After each test, check for failures and collect logs, events,
-	// and pod descriptions for debugging.
-	AfterEach(func() {
-		specReport := CurrentSpecReport()
-		if specReport.Failed() {
-			By("Fetching controller manager pod logs")
-			cmd := exec.Command("kubectl", "logs", controllerPodName, "-n", namespace)
-			controllerLogs, err := utils.Run(cmd)
-			if err == nil {
-				_, _ = fmt.Fprintf(GinkgoWriter, "Controller logs:\n %s", controllerLogs)
-			} else {
-				_, _ = fmt.Fprintf(GinkgoWriter, "Failed to get Controller logs: %s", err)
+func portForward(t *testing.T) *fakeAPI {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, "kubectl", "--context", kubeContext, "-n", namespace,
+		"port-forward", "svc/fake-unifi", ":8080")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`Forwarding from 127\.0\.0\.1:(\d+)`)
+	portCh := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		for sc.Scan() {
+			if m := re.FindStringSubmatch(sc.Text()); m != nil {
+				portCh <- m[1]
 			}
+		}
+	}()
+	select {
+	case port := <-portCh:
+		return &fakeAPI{base: "http://127.0.0.1:" + port + "/proxy/network/api/s/default/rest/", stop: func() {
+			cancel()
+			_ = cmd.Wait()
+		}}
+	case <-time.After(30 * time.Second):
+		cancel()
+		t.Fatal("kubectl port-forward did not start")
+		return nil
+	}
+}
 
-			By("Fetching Kubernetes events")
-			cmd = exec.Command("kubectl", "get", "events", "-n", namespace, "--sort-by=.lastTimestamp")
-			eventsOutput, err := utils.Run(cmd)
-			if err == nil {
-				_, _ = fmt.Fprintf(GinkgoWriter, "Kubernetes events:\n%s", eventsOutput)
-			} else {
-				_, _ = fmt.Fprintf(GinkgoWriter, "Failed to get Kubernetes events: %s", err)
-			}
+func (f *fakeAPI) do(method, path string, body any) ([]map[string]any, error) {
+	var rdr io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rdr = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, f.base+path, rdr)
+	req.Header.Set("X-API-KEY", apiKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var env struct {
+		Meta struct{ RC, Msg string }
+		Data []map[string]any
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+		return nil, err
+	}
+	if env.Meta.RC != "ok" {
+		return nil, fmt.Errorf("%s %s: %s", method, path, env.Meta.Msg)
+	}
+	return env.Data, nil
+}
 
-			By("Fetching curl-metrics logs")
-			cmd = exec.Command("kubectl", "logs", "curl-metrics", "-n", namespace)
-			metricsOutput, err := utils.Run(cmd)
-			if err == nil {
-				_, _ = fmt.Fprintf(GinkgoWriter, "Metrics logs:\n %s", metricsOutput)
-			} else {
-				_, _ = fmt.Fprintf(GinkgoWriter, "Failed to get curl-metrics logs: %s", err)
-			}
+func (f *fakeAPI) byName(collection, name string) ([]map[string]any, error) {
+	all, err := f.do(http.MethodGet, collection, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out []map[string]any
+	for _, o := range all {
+		if o["name"] == name {
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
 
-			By("Fetching controller manager pod description")
-			cmd = exec.Command("kubectl", "describe", "pod", controllerPodName, "-n", namespace)
-			podDescription, err := utils.Run(cmd)
-			if err == nil {
-				fmt.Println("Pod description:\n", podDescription)
-			} else {
-				fmt.Println("Failed to describe controller pod")
-			}
+func (f *fakeAPI) one(collection, name string) (map[string]any, error) {
+	objs, err := f.byName(collection, name)
+	if err != nil {
+		return nil, err
+	}
+	if len(objs) != 1 {
+		return nil, fmt.Errorf("expected one %s named %q, found %d", collection, name, len(objs))
+	}
+	return objs[0], nil
+}
+
+const fakeManifest = `
+apiVersion: v1
+kind: Secret
+metadata: {name: fake-unifi}
+stringData: {api-key: %[2]s}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: fake-unifi}
+spec:
+  selector: {matchLabels: {app: fake-unifi}}
+  template:
+    metadata: {labels: {app: fake-unifi}}
+    spec:
+      containers:
+      - name: fake-unifi
+        image: %[1]s
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: FAKE_UNIFI_API_KEY
+          valueFrom: {secretKeyRef: {name: fake-unifi, key: api-key}}
+        ports: [{containerPort: 8080, name: http}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 2}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: fake-unifi}
+spec:
+  selector: {app: fake-unifi}
+  ports: [{port: 8080, targetPort: http, name: http}]
+`
+
+func TestMain(m *testing.M) {
+	if kubeContext == "" || operatorImage == "" || fakeImage == "" {
+		fmt.Fprintln(os.Stderr, "E2E_CONTEXT, E2E_OPERATOR_IMAGE and E2E_FAKE_IMAGE must be set (use hack/e2e.sh)")
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
+func splitImage(img string) (repo, tag string) {
+	i := strings.LastIndex(img, ":")
+	if i < 0 || strings.Contains(img[i:], "/") {
+		return img, "latest"
+	}
+	return img[:i], img[i+1:]
+}
+
+func TestOperator(t *testing.T) {
+	// --- install ---
+	if out, err := tryRun("", "kubectl", "--context", kubeContext, "create", "namespace", namespace); err != nil &&
+		!strings.Contains(out, "AlreadyExists") {
+		t.Fatalf("create namespace: %v\n%s", err, out)
+	}
+	if os.Getenv("E2E_KEEP") != "1" {
+		t.Cleanup(func() {
+			_, _ = tryRun("", "kubectl", "--context", kubeContext, "-n", namespace, "delete",
+				"portforwards,wirelessnetworks,networks,unificontrollers", "--all", "--wait=true", "--timeout=60s")
+			_, _ = tryRun("", "helm", "--kube-context", kubeContext, "-n", namespace, "uninstall", "unifi-operator", "--wait")
+			_, _ = tryRun("", "kubectl", "--context", kubeContext, "delete", "namespace", namespace, "--wait=false")
+		})
+	}
+	apply(t, fmt.Sprintf(fakeManifest, fakeImage, apiKey))
+
+	repo, tag := splitImage(operatorImage)
+	run(t, "", "helm", "--kube-context", kubeContext, "-n", namespace, "upgrade", "--install", "unifi-operator",
+		"../../charts/unifi-operator", "--wait", "--timeout", "3m",
+		"--set", "image.repository="+repo, "--set", "image.tag="+tag, "--set", "image.pullPolicy=IfNotPresent",
+		"--set", "logLevel=debug",
+		"--set", "unifiController.enabled=true",
+		"--set", "unifiController.url=http://fake-unifi:8080",
+		"--set", "unifiController.apiKey="+apiKey,
+		"--set", "unifiController.syncInterval=10s",
+	)
+	kubectl(t, "rollout", "status", "deploy/fake-unifi", "--timeout=2m")
+
+	api := portForward(t)
+	defer api.stop()
+
+	t.Run("controller connects", func(t *testing.T) {
+		waitReady(t, "unificontroller", "home")
+		if v, _ := jsonpath("unificontroller", "home", "{.status.version}"); v != "9.5.21" {
+			t.Fatalf("version = %q", v)
 		}
 	})
 
-	SetDefaultEventuallyTimeout(2 * time.Minute)
-	SetDefaultEventuallyPollingInterval(time.Second)
+	t.Run("network, wifi and port forward are created", func(t *testing.T) {
+		apply(t, `
+apiVersion: v1
+kind: Secret
+metadata: {name: iot-wifi}
+stringData: {passphrase: correct-horse}
+---
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: Network
+metadata: {name: iot}
+spec:
+  controllerRef: {name: home}
+  name: IoT
+  vlan: 20
+  subnet: 192.168.20.1/24
+---
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: WirelessNetwork
+metadata: {name: iot}
+spec:
+  controllerRef: {name: home}
+  name: Things
+  wpaMode: wpa2-wpa3
+  passphraseSecretRef: {name: iot-wifi, key: passphrase}
+  networkRef: {name: iot}
+---
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: PortForward
+metadata: {name: https}
+spec:
+  controllerRef: {name: home}
+  protocol: tcp
+  wanPort: "443"
+  forwardIP: 192.168.1.50
+`)
+		waitReady(t, "network", "iot")
+		waitReady(t, "wirelessnetwork", "iot")
+		waitReady(t, "portforward", "https")
 
-	Context("Manager", func() {
-		It("should run successfully", func() {
-			By("validating that the controller-manager pod is running as expected")
-			verifyControllerUp := func(g Gomega) {
-				By("getting the name of the controller-manager pod")
-				cmd := exec.Command("kubectl", "get",
-					"pods", "-l", "control-plane=controller-manager",
-					"-o", "go-template={{ range .items }}"+
-						"{{ if not .metadata.deletionTimestamp }}"+
-						"{{ .metadata.name }}"+
-						"{{ \"\\n\" }}{{ end }}{{ end }}",
-					"-n", namespace,
-				)
-
-				podOutput, err := utils.Run(cmd)
-				g.Expect(err).NotTo(HaveOccurred(), "Failed to retrieve controller-manager pod information")
-				podNames := utils.GetNonEmptyLines(podOutput)
-				g.Expect(podNames).To(HaveLen(1), "expected 1 controller pod running")
-				controllerPodName = podNames[0]
-				g.Expect(controllerPodName).To(ContainSubstring("controller-manager"))
-
-				By("validating the pod's status")
-				cmd = exec.Command("kubectl", "get",
-					"pods", controllerPodName, "-o", "jsonpath={.status.phase}",
-					"-n", namespace,
-				)
-				output, err := utils.Run(cmd)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(output).To(Equal("Running"), "Incorrect controller-manager pod status")
-			}
-			Eventually(verifyControllerUp).Should(Succeed())
-		})
-
-		It("should ensure the metrics endpoint is serving metrics", func() {
-			By("creating a ClusterRoleBinding for the service account to allow access to metrics")
-			cmd := exec.Command("kubectl", "create", "clusterrolebinding", metricsRoleBindingName,
-				"--clusterrole=unifi-operator-metrics-reader",
-				fmt.Sprintf("--serviceaccount=%s:%s", namespace, serviceAccountName),
-			)
-			_, err := utils.Run(cmd)
-			Expect(err).NotTo(HaveOccurred(), "Failed to create ClusterRoleBinding")
-
-			By("validating that the metrics service is available")
-			cmd = exec.Command("kubectl", "get", "service", metricsServiceName, "-n", namespace)
-			_, err = utils.Run(cmd)
-			Expect(err).NotTo(HaveOccurred(), "Metrics service should exist")
-
-			By("getting the service account token")
-			token, err := serviceAccountToken()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(token).NotTo(BeEmpty())
-
-			By("ensuring the controller pod is ready")
-			verifyControllerPodReady := func(g Gomega) {
-				cmd := exec.Command("kubectl", "get", "pod", controllerPodName, "-n", namespace,
-					"-o", "jsonpath={.status.conditions[?(@.type=='Ready')].status}")
-				output, err := utils.Run(cmd)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(output).To(Equal("True"), "Controller pod not ready")
-			}
-			Eventually(verifyControllerPodReady, 3*time.Minute, time.Second).Should(Succeed())
-
-			By("verifying that the controller manager is serving the metrics server")
-			verifyMetricsServerStarted := func(g Gomega) {
-				cmd := exec.Command("kubectl", "logs", controllerPodName, "-n", namespace)
-				output, err := utils.Run(cmd)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(output).To(ContainSubstring("Serving metrics server"),
-					"Metrics server not yet started")
-			}
-			Eventually(verifyMetricsServerStarted, 3*time.Minute, time.Second).Should(Succeed())
-
-			// +kubebuilder:scaffold:e2e-metrics-webhooks-readiness
-
-			By("creating the curl-metrics pod to access the metrics endpoint")
-			cmd = exec.Command("kubectl", "run", "curl-metrics", "--restart=Never",
-				"--namespace", namespace,
-				"--image=curlimages/curl:latest",
-				"--overrides",
-				fmt.Sprintf(`{
-					"spec": {
-						"containers": [{
-							"name": "curl",
-							"image": "curlimages/curl:latest",
-							"command": ["/bin/sh", "-c"],
-							"args": [
-								"for i in $(seq 1 30); do curl -v -k -H 'Authorization: Bearer %s' https://%s.%s.svc.cluster.local:8443/metrics && exit 0 || sleep 2; done; exit 1"
-							],
-							"securityContext": {
-								"readOnlyRootFilesystem": true,
-								"allowPrivilegeEscalation": false,
-								"capabilities": {
-									"drop": ["ALL"]
-								},
-								"runAsNonRoot": true,
-								"runAsUser": 1000,
-								"seccompProfile": {
-									"type": "RuntimeDefault"
-								}
-							}
-						}],
-						"serviceAccountName": "%s"
-					}
-				}`, token, metricsServiceName, namespace, serviceAccountName))
-			_, err = utils.Run(cmd)
-			Expect(err).NotTo(HaveOccurred(), "Failed to create curl-metrics pod")
-
-			By("waiting for the curl-metrics pod to complete.")
-			verifyCurlUp := func(g Gomega) {
-				cmd := exec.Command("kubectl", "get", "pods", "curl-metrics",
-					"-o", "jsonpath={.status.phase}",
-					"-n", namespace)
-				output, err := utils.Run(cmd)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(output).To(Equal("Succeeded"), "curl pod in wrong status")
-			}
-			Eventually(verifyCurlUp, 5*time.Minute).Should(Succeed())
-
-			By("getting the metrics by checking curl-metrics logs")
-			verifyMetricsAvailable := func(g Gomega) {
-				metricsOutput, err := getMetricsOutput()
-				g.Expect(err).NotTo(HaveOccurred(), "Failed to retrieve logs from curl pod")
-				g.Expect(metricsOutput).NotTo(BeEmpty())
-				g.Expect(metricsOutput).To(ContainSubstring("< HTTP/1.1 200 OK"))
-			}
-			Eventually(verifyMetricsAvailable, 2*time.Minute).Should(Succeed())
-		})
-
-		// +kubebuilder:scaffold:e2e-webhooks-checks
-
-		// TODO: Customize the e2e test suite with scenarios specific to your project.
-		// Consider applying sample/CR(s) and check their status and/or verifying
-		// the reconciliation by using the metrics, i.e.:
-		// metricsOutput, err := getMetricsOutput()
-		// Expect(err).NotTo(HaveOccurred(), "Failed to retrieve logs from curl pod")
-		// Expect(metricsOutput).To(ContainSubstring(
-		//    fmt.Sprintf(`controller_runtime_reconcile_total{controller="%s",result="success"} 1`,
-		//    strings.ToLower(<Kind>),
-		// ))
+		netID, _ := jsonpath("network", "iot", "{.status.id}")
+		net, err := api.one("networkconf", "IoT")
+		if err != nil || net["_id"] != netID || net["dhcpd_start"] != "192.168.20.6" {
+			t.Fatalf("network: %v %v", net, err)
+		}
+		wlan, err := api.one("wlanconf", "Things")
+		if err != nil || wlan["networkconf_id"] != netID || wlan["x_passphrase"] != "correct-horse" {
+			t.Fatalf("wlan: %v %v", wlan, err)
+		}
+		pf, err := api.one("portforward", "https")
+		if err != nil || pf["fwd_port"] != "443" || pf["proto"] != "tcp" {
+			t.Fatalf("port forward: %v %v", pf, err)
+		}
 	})
-})
 
-// serviceAccountToken returns a token for the specified service account in the given namespace.
-// It uses the Kubernetes TokenRequest API to generate a token by directly sending a request
-// and parsing the resulting token from the API response.
-func serviceAccountToken() (string, error) {
-	const tokenRequestRawString = `{
-		"apiVersion": "authentication.k8s.io/v1",
-		"kind": "TokenRequest"
-	}`
+	t.Run("drift made outside Kubernetes is reverted", func(t *testing.T) {
+		pf, err := api.one("portforward", "https")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pf["fwd"] = "10.9.9.9"
+		if _, err := api.do(http.MethodPut, "portforward/"+pf["_id"].(string), pf); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, time.Minute, "drift to be reverted", func() error {
+			pf, err := api.one("portforward", "https")
+			if err != nil {
+				return err
+			}
+			if pf["fwd"] != "192.168.1.50" {
+				return fmt.Errorf("fwd is still %v", pf["fwd"])
+			}
+			return nil
+		})
+	})
 
-	By("creating temporary file to store the token request")
-	secretName := fmt.Sprintf("%s-token-request", serviceAccountName)
-	tokenRequestFile := filepath.Join("/tmp", secretName)
-	err := os.WriteFile(tokenRequestFile, []byte(tokenRequestRawString), os.FileMode(0o644))
-	if err != nil {
-		return "", err
-	}
+	t.Run("spec changes and secret rotation are pushed", func(t *testing.T) {
+		kubectl(t, "patch", "portforward", "https", "--type=merge", "-p", `{"spec":{"forwardPort":"8443"}}`)
+		kubectl(t, "patch", "secret", "iot-wifi", "--type=merge", "-p", `{"stringData":{"passphrase":"battery-staple"}}`)
+		eventually(t, time.Minute, "changes to reach UniFi", func() error {
+			pf, err := api.one("portforward", "https")
+			if err != nil {
+				return err
+			}
+			wlan, err := api.one("wlanconf", "Things")
+			if err != nil {
+				return err
+			}
+			if pf["fwd_port"] != "8443" || wlan["x_passphrase"] != "battery-staple" {
+				return fmt.Errorf("fwd_port=%v passphrase=%v", pf["fwd_port"], wlan["x_passphrase"])
+			}
+			return nil
+		})
+	})
 
-	var out string
-	verifyTokenCreation := func(g Gomega) {
-		By("executing kubectl command to create the token")
-		cmd := exec.Command("kubectl", "create", "--raw", fmt.Sprintf(
-			"/api/v1/namespaces/%s/serviceaccounts/%s/token",
-			namespace,
-			serviceAccountName,
-		), "-f", tokenRequestFile)
+	t.Run("existing objects are adopted by name", func(t *testing.T) {
+		if _, err := api.do(http.MethodPost, "portforward", map[string]any{
+			"name": "legacy", "fwd": "10.0.0.5", "dst_port": "2222", "fwd_port": "22", "proto": "tcp", "custom": "kept",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		apply(t, `
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: PortForward
+metadata: {name: legacy}
+spec:
+  controllerRef: {name: home}
+  protocol: tcp
+  wanPort: "2222"
+  forwardIP: 10.0.0.6
+  forwardPort: "22"
+  deletionPolicy: Orphan
+`)
+		waitReady(t, "portforward", "legacy")
+		if a, _ := jsonpath("portforward", "legacy", "{.status.adopted}"); a != "true" {
+			t.Fatalf("status.adopted = %q", a)
+		}
+		pf, err := api.one("portforward", "legacy")
+		if err != nil || pf["fwd"] != "10.0.0.6" || pf["custom"] != "kept" {
+			t.Fatalf("adopted object: %v %v", pf, err)
+		}
+	})
 
-		output, err := cmd.CombinedOutput()
-		g.Expect(err).NotTo(HaveOccurred())
+	t.Run("deletion honours deletionPolicy", func(t *testing.T) {
+		kubectl(t, "delete", "portforward", "https", "legacy", "--timeout=60s")
+		if objs, err := api.byName("portforward", "https"); err != nil || len(objs) != 0 {
+			t.Fatalf("https should be deleted from UniFi: %v %v", objs, err)
+		}
+		if _, err := api.one("portforward", "legacy"); err != nil {
+			t.Fatalf("legacy (Orphan) should remain in UniFi: %v", err)
+		}
+	})
 
-		By("parsing the JSON output to extract the token")
-		var token tokenRequest
-		err = json.Unmarshal(output, &token)
-		g.Expect(err).NotTo(HaveOccurred())
-
-		out = token.Status.Token
-	}
-	Eventually(verifyTokenCreation).Should(Succeed())
-
-	return out, err
-}
-
-// getMetricsOutput retrieves and returns the logs from the curl pod used to access the metrics endpoint.
-func getMetricsOutput() (string, error) {
-	By("getting the curl-metrics logs")
-	cmd := exec.Command("kubectl", "logs", "curl-metrics", "-n", namespace)
-	return utils.Run(cmd)
-}
-
-// tokenRequest is a simplified representation of the Kubernetes TokenRequest API response,
-// containing only the token field that we need to extract.
-type tokenRequest struct {
-	Status struct {
-		Token string `json:"token"`
-	} `json:"status"`
+	t.Run("operator logs are clean", func(t *testing.T) {
+		logs := kubectl(t, "logs", "deploy/unifi-operator", "--tail=-1")
+		for _, bad := range []string{"panic", "runtime error"} {
+			if strings.Contains(logs, bad) {
+				t.Errorf("operator logs contain %q", bad)
+			}
+		}
+		if t.Failed() {
+			t.Log(logs)
+		}
+	})
 }

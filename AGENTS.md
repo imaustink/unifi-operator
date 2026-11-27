@@ -52,9 +52,14 @@ Do not move files around. The CLI expects files in specific locations.
 ### Always Use CLI Commands
 Always use `kubebuilder create api` and `kubebuilder create webhook` to scaffold. Do NOT create files manually.
 
-### E2E Tests Require an Isolated Kind Cluster
-The e2e tests are designed to validate the solution in an isolated environment (similar to GitHub Actions CI).
-Ensure you run them against a dedicated [Kind](https://kind.sigs.k8s.io/) cluster (not your “real” dev/prod cluster).
+### E2E Tests Run on a Throwaway Cluster
+`make test-e2e` (hack/e2e.sh) creates a dedicated ferry profile (`unifi-e2e`) and deletes it afterwards;
+`E2E_CLUSTER=kind` uses kind instead (CI). Never point them at a real cluster or a real UniFi console:
+they run against the in-cluster fake API from `cmd/fake-unifi`.
+
+### Keep the Helm Chart in Sync
+After `make manifests`, run `make helm-sync` so `charts/unifi-operator/crds` and `files/role.yaml` match
+`config/`. `test/chart` fails otherwise.
 
 ## After Making Changes
 
@@ -144,11 +149,12 @@ kubebuilder create webhook \
 ## Testing & Development
 
 ```bash
-make test              # Run unit tests (uses envtest: real K8s API + etcd)
+make test              # Unit, reconciler (fake UniFi API + fake kube client) and chart tests
 make run               # Run locally (uses current kubeconfig context)
 ```
 
-Tests use **Ginkgo + Gomega** (BDD style). Check `suite_test.go` for setup.
+Tests use the standard `testing` package. Reconciler tests live in `internal/controller/controller_test.go`
+and drive reconcilers against `internal/unifi/fake`.
 
 ## Deployment Workflow
 

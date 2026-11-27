@@ -1,0 +1,37 @@
+{{- with .Values.unifiController }}
+{{- if .enabled }}
+{{- if and (not .existingSecret) (not .apiKey) }}
+{{- fail "unifiController.enabled requires unifiController.apiKey or unifiController.existingSecret" }}
+{{- end }}
+{{- $secretName := default (printf "%s-api-key" .name) .existingSecret }}
+{{- if not .existingSecret }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $secretName }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "unifi-operator.labels" $ | nindent 4 }}
+type: Opaque
+stringData:
+  {{ .existingSecretKey }}: {{ .apiKey | quote }}
+---
+{{- end }}
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: UnifiController
+metadata:
+  name: {{ .name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "unifi-operator.labels" $ | nindent 4 }}
+spec:
+  url: {{ .url | quote }}
+  site: {{ .site | quote }}
+  apiStyle: {{ .apiStyle }}
+  insecureSkipVerify: {{ .insecureSkipVerify }}
+  syncInterval: {{ .syncInterval }}
+  apiKeySecretRef:
+    name: {{ $secretName }}
+    key: {{ .existingSecretKey }}
+{{- end }}
+{{- end }}

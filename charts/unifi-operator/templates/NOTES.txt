@@ -1,0 +1,22 @@
+unifi-operator {{ .Chart.AppVersion }} is installed in namespace {{ .Release.Namespace }}.
+
+{{- if not .Values.unifiController.enabled }}
+
+Connect it to your console (UniFi OS > Settings > Control Plane > Integrations > Create API Key):
+
+  kubectl -n <namespace> create secret generic unifi-api --from-literal=api-key=<key>
+  kubectl -n <namespace> apply -f - <<YAML
+  apiVersion: unifi.imaustink.github.io/v1alpha1
+  kind: UnifiController
+  metadata:
+    name: home
+  spec:
+    url: https://192.168.1.1
+    apiKeySecretRef: {name: unifi-api, key: api-key}
+    insecureSkipVerify: true
+  YAML
+{{- end }}
+
+Check the connection and managed objects:
+
+  kubectl get unifi,unet,wifi,pfwd -A

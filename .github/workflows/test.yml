@@ -27,3 +27,13 @@ jobs:
         run: |
           go mod tidy
           make test
+
+      - name: Lint Helm chart
+        run: make helm-lint
+
+      - name: Check generated files are committed
+        run: |
+          git diff --exit-code || {
+            echo "::error::Generated files are stale. Run 'make manifests generate helm-sync' and commit the result."
+            exit 1
+          }

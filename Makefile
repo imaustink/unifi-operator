@@ -60,39 +60,28 @@ vet: ## Run go vet against code.
 	go vet ./...
 
 .PHONY: test
-test: manifests generate fmt vet setup-envtest ## Run tests.
+test: manifests generate helm-sync fmt vet setup-envtest ## Run unit, controller and chart tests.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 
-# TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
-# The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.
-# kubectl kuberc is disabled by default for test isolation; enable with:
-# - KUBECTL_KUBERC=true
-# CertManager is installed by default; skip with:
-# - CERT_MANAGER_INSTALL_SKIP=true
-KIND_CLUSTER ?= unifi-operator-test-e2e
-
-.PHONY: setup-test-e2e
-setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
-	@command -v $(KIND) >/dev/null 2>&1 || { \
-		echo "Kind is not installed. Please install Kind manually."; \
-		exit 1; \
-	}
-	@case "$$($(KIND) get clusters)" in \
-		*"$(KIND_CLUSTER)"*) \
-			echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation." ;; \
-		*) \
-			echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
-			$(KIND) create cluster --name $(KIND_CLUSTER) ;; \
-	esac
+##@ End-to-end and chart
 
 .PHONY: test-e2e
-test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind.
-	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -v -ginkgo.v
-	$(MAKE) cleanup-test-e2e
+test-e2e: manifests generate helm-sync ## Run e2e tests on a throwaway ferry cluster (E2E_CLUSTER=kind|current to change; KEEP_CLUSTER=1 to keep it).
+	hack/e2e.sh
 
-.PHONY: cleanup-test-e2e
-cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
-	@$(KIND) delete cluster --name $(KIND_CLUSTER)
+.PHONY: helm-sync
+helm-sync: manifests ## Copy generated CRDs and RBAC rules into the Helm chart.
+	rm -f charts/unifi-operator/crds/*.yaml
+	cp config/crd/bases/*.yaml charts/unifi-operator/crds/
+	cp config/rbac/role.yaml charts/unifi-operator/files/role.yaml
+
+.PHONY: helm-lint
+helm-lint: helm-sync ## Lint the Helm chart.
+	helm lint --strict charts/unifi-operator
+
+.PHONY: helm-package
+helm-package: helm-sync ## Package the Helm chart into dist/.
+	helm package charts/unifi-operator --destination dist
 
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter

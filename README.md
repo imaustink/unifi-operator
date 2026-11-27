@@ -13,22 +13,37 @@ that talks directly to the UniFi Network API.
 
 API group: `unifi.imaustink.github.io/v1alpha1`
 
-## Quick start
+## Install
 
 ```sh
-# 1. API key: UniFi OS > Settings > Control Plane > Integrations > Create API Key
-kubectl create secret generic unifi-api --from-literal=api-key=<key>
-kubectl create secret generic iot-wifi --from-literal=passphrase='<wifi password>'
-
-# 2. Install CRDs and run the operator locally against your current kube context
-make install run
-
-# 3. Apply the samples (edit IPs and names first)
-kubectl apply -k config/samples
-kubectl get unifi,unet,wifi,pfwd
+helm install unifi-operator oci://ghcr.io/imaustink/charts/unifi-operator \
+  --namespace unifi --create-namespace
 ```
 
-To deploy in-cluster: `make docker-build docker-push deploy IMG=<registry>/unifi-operator:<tag>`.
+Then connect it to your console. Create an API key in UniFi OS under
+Settings > Control Plane > Integrations, store it, and either let the chart
+create the `UnifiController` for you:
+
+```sh
+kubectl -n unifi create secret generic unifi-api --from-literal=api-key=<key>
+helm upgrade unifi-operator oci://ghcr.io/imaustink/charts/unifi-operator -n unifi --reuse-values \
+  --set unifiController.enabled=true \
+  --set unifiController.url=https://192.168.1.1 \
+  --set unifiController.existingSecret=unifi-api   # or unifiController.apiKey=<key>
+```
+
+or apply one yourself (see `config/samples/`). Then declare what you want:
+
+```sh
+kubectl -n unifi create secret generic iot-wifi --from-literal=passphrase='<wifi password>'
+kubectl -n unifi apply -k config/samples     # edit IPs and names first
+kubectl -n unifi get unifi,unet,wifi,pfwd
+```
+
+Chart values worth knowing: `metrics.enabled` / `metrics.serviceMonitor.enabled`,
+`leaderElection.enabled`, `rbac.aggregateToDefaultRoles` (grants the built-in
+`edit`/`view` roles access to the UniFi resources), `logLevel`, and `resources`.
+See [`charts/unifi-operator/values.yaml`](charts/unifi-operator/values.yaml).
 
 ## How it behaves
 
@@ -64,9 +79,46 @@ authenticated with an API key, which needs **UniFi Network 9.0+**. Use
 ## Development
 
 ```sh
-make test        # unit + reconciler tests against an in-memory fake UniFi API
-make manifests   # regenerate CRDs/RBAC after editing api/v1alpha1
+make run         # run the manager against your current kube context
+make test        # unit, reconciler and chart tests (no cluster needed)
+make lint        # golangci-lint
+make test-e2e    # full end-to-end run on a throwaway ferry cluster
 ```
+
+### Tests
+
+| Layer | Where | Needs |
+|---|---|---|
+| UniFi client and diffing | `internal/unifi` | nothing |
+| Reconcilers: create, adopt, drift, secrets, deletion, dependencies | `internal/controller` | nothing (fake API server + fake kube client) |
+| Chart renders, and stays in sync with generated CRDs/RBAC | `test/chart` | `helm` |
+| End to end: Helm install, real cluster, operator in a pod | `test/e2e` | a cluster |
+
+The end-to-end suite installs the chart, runs an in-memory UniFi API
+(`cmd/fake-unifi`) in the cluster, and checks creation, drift reverts, spec
+changes, secret rotation, adoption and both deletion policies. `hack/e2e.sh`
+drives it:
+
+```sh
+make test-e2e                          # ferry: creates profile "unifi-e2e", deletes it afterwards
+KEEP_CLUSTER=1 make test-e2e           # keep the cluster and resources to poke at
+E2E_CLUSTER=kind make test-e2e         # kind (what CI uses; ferry needs macOS on Apple silicon)
+E2E_CLUSTER=current make test-e2e      # whatever kubectl points at
+```
+
+The fake is useful on its own too: `FAKE_UNIFI_API_KEY=dev go run ./cmd/fake-unifi`
+serves the API on `:8080` for `make run` against
+`url: http://localhost:8080`.
+
+After editing `api/v1alpha1`, run `make manifests generate helm-sync`. CI fails
+if generated files are stale.
+
+### Releasing
+
+Push a `vX.Y.Z` tag. `.github/workflows/release.yml` builds a multi-arch image
+to `ghcr.io/imaustink/unifi-operator:X.Y.Z`, pushes the chart to
+`oci://ghcr.io/imaustink/charts/unifi-operator` at the same version, and
+creates a GitHub release.
 
 ### Adding a new kind
 
@@ -80,3 +132,7 @@ All kinds share one reconcile engine (`internal/controller/managed.go`). A new k
 
 Natural next kinds: `FirewallPolicy` (zone-based firewall), `TrafficRoute`, `DNSRecord`
 (static DNS), `FixedIP` (DHCP reservations via `rest/user`), `RADIUSProfile`, `PortProfile`.
+
+## License
+
+Apache 2.0. See [LICENSE](LICENSE).

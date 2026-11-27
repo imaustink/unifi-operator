@@ -1,0 +1,80 @@
+# -- Number of manager replicas. More than one requires leaderElection.enabled.
+replicaCount: 1
+
+image:
+  repository: ghcr.io/imaustink/unifi-operator
+  # -- Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  # -- Defaults to the release fullname.
+  name: ""
+  annotations: {}
+
+leaderElection:
+  enabled: true
+
+# -- Log level for the manager: debug, info or error.
+logLevel: info
+
+metrics:
+  # -- Serve Prometheus metrics over HTTPS on :8443, authorized via TokenReview/SubjectAccessReview.
+  enabled: false
+  service:
+    port: 8443
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+
+rbac:
+  # -- Create ClusterRoles that aggregate edit/view rights on the UniFi resources
+  # into the built-in "edit"/"admin" and "view" roles.
+  aggregateToDefaultRoles: true
+
+# -- Optionally create a UnifiController (and its API key Secret) with the release.
+unifiController:
+  enabled: false
+  name: home
+  url: https://192.168.1.1
+  site: default
+  apiStyle: UnifiOS
+  insecureSkipVerify: true
+  syncInterval: 10m
+  # -- API key to store in a new Secret. Ignored when existingSecret is set.
+  apiKey: ""
+  # -- Use an existing Secret instead of creating one.
+  existingSecret: ""
+  existingSecretKey: api-key
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
