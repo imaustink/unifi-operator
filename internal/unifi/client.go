@@ -2,8 +2,10 @@
 //
 // It targets the "classic" Network API (/api/s/<site>/rest/<collection>) which
 // covers every configurable object (networks, WLANs, port forwards, firewall,
-// ...). Authentication uses an API key (X-API-KEY), supported on UniFi OS
-// consoles running Network 9.0 or later.
+// ...). It authenticates either with a local admin's username and password
+// (a session cookie plus CSRF token, supported by every controller version) or
+// with an API key (X-API-KEY), which not every firmware accepts on the classic
+// API.
 //
 // Objects are handled as untyped maps on purpose: the operator only owns the
 // fields it sets, and every other field the controller returns is round-tripped
@@ -20,8 +22,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -50,8 +54,12 @@ type Config struct {
 	// BaseURL of the console, e.g. https://192.168.1.1
 	BaseURL string
 	// Site is the site *name* (the short id in the URL, "default" for most setups).
-	Site               string
-	APIKey             string
+	Site string
+	// APIKey authenticates with X-API-KEY. Set this or Username and Password.
+	APIKey string
+	// Username and Password of a local admin, for session login.
+	Username           string
+	Password           string
 	APIStyle           APIStyle
 	InsecureSkipVerify bool
 	Timeout            time.Duration
@@ -59,13 +67,22 @@ type Config struct {
 	HTTPClient *http.Client
 }
 
-// Client talks to one site of one UniFi Network application.
+// Client talks to one site of one UniFi Network application. It is safe for
+// concurrent use; with session login it logs in once and again only when the
+// session expires.
 type Client struct {
 	base   *url.URL
 	site   string
 	apiKey string
 	prefix string
+	style  APIStyle
 	http   *http.Client
+
+	username, password string
+	mu                 sync.Mutex
+	csrf               string
+	loggedIn           bool
+	logins             int
 }
 
 // New creates a Client.
@@ -73,8 +90,8 @@ func New(cfg Config) (*Client, error) {
 	if cfg.BaseURL == "" {
 		return nil, errors.New("unifi: base URL is required")
 	}
-	if cfg.APIKey == "" {
-		return nil, errors.New("unifi: API key is required")
+	if cfg.APIKey == "" && (cfg.Username == "" || cfg.Password == "") {
+		return nil, errors.New("unifi: an API key or a username and password is required")
 	}
 	u, err := url.Parse(strings.TrimRight(cfg.BaseURL, "/"))
 	if err != nil {
@@ -98,9 +115,26 @@ func New(cfg Config) (*Client, error) {
 		// Consoles ship self-signed certificates; users opt in explicitly.
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: cfg.InsecureSkipVerify} //nolint:gosec
 		hc = &http.Client{Timeout: timeout, Transport: tr}
+	} else {
+		cp := *hc
+		hc = &cp
 	}
-	return &Client{base: u, site: site, apiKey: cfg.APIKey, prefix: prefix, http: hc}, nil
+	if hc.Jar == nil {
+		jar, _ := cookiejar.New(nil)
+		hc.Jar = jar
+	}
+	style := cfg.APIStyle
+	if style == "" {
+		style = APIStyleUnifiOS
+	}
+	return &Client{
+		base: u, site: site, apiKey: cfg.APIKey, prefix: prefix, style: style, http: hc,
+		username: cfg.Username, password: cfg.Password,
+	}, nil
 }
+
+// usesLogin reports whether the client authenticates with a session.
+func (c *Client) usesLogin() bool { return c.apiKey == "" }
 
 // APIError is returned when the controller rejects a request.
 type APIError struct {
@@ -149,6 +183,31 @@ type envelope struct {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any, out any) error {
+	if !c.usesLogin() {
+		return c.doOnce(ctx, method, path, body, out)
+	}
+	if err := c.ensureLogin(ctx); err != nil {
+		return err
+	}
+	err := c.doOnce(ctx, method, path, body, out)
+	if isAuthFailure(err) {
+		// The session expired (or the console restarted): log in again, once.
+		c.invalidate()
+		if lerr := c.ensureLogin(ctx); lerr != nil {
+			return lerr
+		}
+		err = c.doOnce(ctx, method, path, body, out)
+	}
+	return err
+}
+
+func isAuthFailure(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) &&
+		(apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden)
+}
+
+func (c *Client) doOnce(ctx context.Context, method, path string, body any, out any) error {
 	u := *c.base
 	u.Path = c.base.Path + c.prefix + path
 
@@ -164,7 +223,11 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("X-API-KEY", c.apiKey)
+	if c.apiKey != "" {
+		req.Header.Set("X-API-KEY", c.apiKey)
+	} else if csrf := c.csrfToken(); csrf != "" {
+		req.Header.Set("X-CSRF-Token", csrf)
+	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -178,6 +241,10 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
 		return err
+	}
+	// UniFi OS rotates the CSRF token and announces the new one on responses.
+	if t := resp.Header.Get("X-Updated-CSRF-Token"); t != "" {
+		c.setCSRF(t)
 	}
 
 	if resp.StatusCode >= 300 {

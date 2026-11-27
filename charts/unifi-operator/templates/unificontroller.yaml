@@ -1,9 +1,17 @@
 {{- with .Values.unifiController }}
 {{- if .enabled }}
-{{- if and (not .existingSecret) (not .apiKey) }}
-{{- fail "unifiController.enabled requires unifiController.apiKey or unifiController.existingSecret" }}
+{{- if not (has .auth (list "credentials" "apiKey")) }}
+{{- fail "unifiController.auth must be credentials or apiKey" }}
 {{- end }}
-{{- $secretName := default (printf "%s-api-key" .name) .existingSecret }}
+{{- if not .existingSecret }}
+{{- if and (eq .auth "credentials") (or (not .username) (not .password)) }}
+{{- fail "unifiController.auth=credentials requires unifiController.username and unifiController.password, or unifiController.existingSecret" }}
+{{- end }}
+{{- if and (eq .auth "apiKey") (not .apiKey) }}
+{{- fail "unifiController.auth=apiKey requires unifiController.apiKey or unifiController.existingSecret" }}
+{{- end }}
+{{- end }}
+{{- $secretName := default (printf "%s-unifi-auth" .name) .existingSecret }}
 {{- if not .existingSecret }}
 apiVersion: v1
 kind: Secret
@@ -14,7 +22,12 @@ metadata:
     {{- include "unifi-operator.labels" $ | nindent 4 }}
 type: Opaque
 stringData:
+  {{- if eq .auth "credentials" }}
+  {{ .existingSecretUsernameKey }}: {{ .username | quote }}
+  {{ .existingSecretPasswordKey }}: {{ .password | quote }}
+  {{- else }}
   {{ .existingSecretKey }}: {{ .apiKey | quote }}
+  {{- end }}
 ---
 {{- end }}
 apiVersion: unifi.imaustink.github.io/v1alpha1
@@ -30,8 +43,15 @@ spec:
   apiStyle: {{ .apiStyle }}
   insecureSkipVerify: {{ .insecureSkipVerify }}
   syncInterval: {{ .syncInterval }}
+  {{- if eq .auth "credentials" }}
+  credentialsSecretRef:
+    name: {{ $secretName }}
+    usernameKey: {{ .existingSecretUsernameKey }}
+    passwordKey: {{ .existingSecretPasswordKey }}
+  {{- else }}
   apiKeySecretRef:
     name: {{ $secretName }}
     key: {{ .existingSecretKey }}
+  {{- end }}
 {{- end }}
 {{- end }}

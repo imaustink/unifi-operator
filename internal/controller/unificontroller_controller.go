@@ -75,7 +75,8 @@ func (r *UnifiControllerReconciler) forSecret(ctx context.Context, s client.Obje
 	}
 	var reqs []reconcile.Request
 	for _, uc := range list.Items {
-		if uc.Spec.APIKeySecretRef.Name == s.GetName() {
+		if (uc.Spec.APIKeySecretRef != nil && uc.Spec.APIKeySecretRef.Name == s.GetName()) ||
+			(uc.Spec.CredentialsSecretRef != nil && uc.Spec.CredentialsSecretRef.Name == s.GetName()) {
 			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: uc.Namespace, Name: uc.Name}})
 		}
 	}

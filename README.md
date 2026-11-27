@@ -20,16 +20,18 @@ helm install unifi-operator oci://ghcr.io/imaustink/charts/unifi-operator \
   --namespace unifi --create-namespace
 ```
 
-Then connect it to your console. Create an API key in UniFi OS under
-Settings > Control Plane > Integrations, store it, and either let the chart
-create the `UnifiController` for you:
+Then connect it to your console. Create a **local** admin for the operator
+(UniFi OS > Admins & Users > Add Admin, "Restrict to local access only", with
+Network admin rights; ui.com accounts with MFA can't log in to the local API),
+store it, and let the chart create the `UnifiController`:
 
 ```sh
-kubectl -n unifi create secret generic unifi-api --from-literal=api-key=<key>
+kubectl -n unifi create secret generic unifi-login \
+  --from-literal=username=<user> --from-literal=password=<password>
 helm upgrade unifi-operator oci://ghcr.io/imaustink/charts/unifi-operator -n unifi --reuse-values \
   --set unifiController.enabled=true \
   --set unifiController.url=https://192.168.1.1 \
-  --set unifiController.existingSecret=unifi-api   # or unifiController.apiKey=<key>
+  --set unifiController.existingSecret=unifi-login
 ```
 
 or apply one yourself (see `config/samples/`). Then declare what you want:
@@ -71,10 +73,20 @@ Check `kubectl describe` for the `Ready` condition. Reasons: `Synced`,
 
 ## Compatibility
 
-Targets the UniFi Network application's classic REST API (`/api/s/<site>/rest/...`)
-authenticated with an API key, which needs **UniFi Network 9.0+**. Use
-`apiStyle: UnifiOS` (default) for consoles (UDM, UCG, UDR, UX, Cloud Key Gen2+) and
-`apiStyle: Standalone` for a self-hosted Network application.
+Targets the UniFi Network application's classic REST API (`/api/s/<site>/rest/...`),
+which covers every configurable object. Use `apiStyle: UnifiOS` (default) for
+consoles (UDM, UCG, UDR, UX, Cloud Key Gen2+) and `apiStyle: Standalone` for a
+self-hosted Network application.
+
+Authentication:
+
+- **`credentialsSecretRef`** (recommended): a local admin's username and
+  password. The operator logs in once, keeps the session (cookie and CSRF
+  token), and logs in again only when it expires. Works on every version.
+- **`apiKeySecretRef`**: an API key sent as `X-API-KEY`. UniFi documents keys
+  for its newer Integration API; whether the classic API accepts them depends
+  on the firmware. If the controller reports `401 Unauthorized` with a key
+  you know is right, switch to credentials.
 
 ## Development
 

@@ -24,7 +24,11 @@ import (
 	"time"
 )
 
-const apiKey = "e2e-api-key"
+const (
+	apiKey   = "e2e-api-key"
+	username = "e2e-operator"
+	password = "e2e-password"
+)
 
 var (
 	kubeContext   = os.Getenv("E2E_CONTEXT")
@@ -198,7 +202,7 @@ const fakeManifest = `
 apiVersion: v1
 kind: Secret
 metadata: {name: fake-unifi}
-stringData: {api-key: %[2]s}
+stringData: {api-key: %[2]s, username: %[3]s, password: %[4]s}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -215,6 +219,10 @@ spec:
         env:
         - name: FAKE_UNIFI_API_KEY
           valueFrom: {secretKeyRef: {name: fake-unifi, key: api-key}}
+        - name: FAKE_UNIFI_USERNAME
+          valueFrom: {secretKeyRef: {name: fake-unifi, key: username}}
+        - name: FAKE_UNIFI_PASSWORD
+          valueFrom: {secretKeyRef: {name: fake-unifi, key: password}}
         ports: [{containerPort: 8080, name: http}]
         readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 2}
 ---
@@ -256,7 +264,7 @@ func TestOperator(t *testing.T) {
 			_, _ = tryRun("", "kubectl", "--context", kubeContext, "delete", "namespace", namespace, "--wait=false")
 		})
 	}
-	apply(t, fmt.Sprintf(fakeManifest, fakeImage, apiKey))
+	apply(t, fmt.Sprintf(fakeManifest, fakeImage, apiKey, username, password))
 
 	repo, tag := splitImage(operatorImage)
 	run(t, "", "helm", "--kube-context", kubeContext, "-n", namespace, "upgrade", "--install", "unifi-operator",
@@ -265,7 +273,9 @@ func TestOperator(t *testing.T) {
 		"--set", "logLevel=debug",
 		"--set", "unifiController.enabled=true",
 		"--set", "unifiController.url=http://fake-unifi:8080",
-		"--set", "unifiController.apiKey="+apiKey,
+		"--set", "unifiController.auth=credentials",
+		"--set", "unifiController.username="+username,
+		"--set", "unifiController.password="+password,
 		"--set", "unifiController.syncInterval=10s",
 	)
 	kubectl(t, "rollout", "status", "deploy/fake-unifi", "--timeout=2m")
@@ -278,6 +288,18 @@ func TestOperator(t *testing.T) {
 		if v, _ := jsonpath("unificontroller", "home", "{.status.version}"); v != "9.5.21" {
 			t.Fatalf("version = %q", v)
 		}
+	})
+
+	t.Run("API key auth also connects", func(t *testing.T) {
+		apply(t, `
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: UnifiController
+metadata: {name: home-apikey}
+spec:
+  url: http://fake-unifi:8080
+  apiKeySecretRef: {name: fake-unifi, key: api-key}
+`)
+		waitReady(t, "unificontroller", "home-apikey")
 	})
 
 	t.Run("network, wifi and port forward are created", func(t *testing.T) {

@@ -38,7 +38,7 @@ rbac:
   # into the built-in "edit"/"admin" and "view" roles.
   aggregateToDefaultRoles: true
 
-# -- Optionally create a UnifiController (and its API key Secret) with the release.
+# -- Optionally create a UnifiController (and its Secret) with the release.
 unifiController:
   enabled: false
   name: home
@@ -47,11 +47,21 @@ unifiController:
   apiStyle: UnifiOS
   insecureSkipVerify: true
   syncInterval: 10m
-  # -- API key to store in a new Secret. Ignored when existingSecret is set.
-  apiKey: ""
+  # -- How to authenticate: "credentials" (a local admin's username and
+  # password; works on every controller version, recommended) or "apiKey"
+  # (not accepted on the classic API by every firmware).
+  auth: credentials
   # -- Use an existing Secret instead of creating one.
   existingSecret: ""
+  # -- Keys in existingSecret for auth=credentials.
+  existingSecretUsernameKey: username
+  existingSecretPasswordKey: password
+  # -- Key in existingSecret for auth=apiKey.
   existingSecretKey: api-key
+  # -- Values for a chart-created Secret (ignored with existingSecret).
+  username: ""
+  password: ""
+  apiKey: ""
 
 podAnnotations: {}
 podLabels: {}

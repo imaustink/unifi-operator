@@ -55,20 +55,31 @@ func TestRender(t *testing.T) {
 		{
 			name: "defaults",
 			want: []string{"kind: Deployment", "--leader-elect",
-				"image: ghcr.io/imaustink/unifi-operator:0.1.0", "aggregate-to-edit"},
+				"image: ghcr.io/imaustink/unifi-operator:0.2.0", "aggregate-to-edit"},
 			notWant: []string{"kind: UnifiController", "kind: Service\n", "--metrics-bind-address"},
 		},
 		{
-			name: "metrics and controller",
+			name: "metrics and api key",
 			args: []string{"--set", "metrics.enabled=true", "--set", "metrics.serviceMonitor.enabled=true",
-				"--set", "unifiController.enabled=true", "--set", "unifiController.apiKey=s3cret", "--set", "image.tag=dev"},
+				"--set", "unifiController.enabled=true", "--set", "unifiController.auth=apiKey",
+				"--set", "unifiController.apiKey=s3cret", "--set", "image.tag=dev"},
 			want: []string{"kind: ServiceMonitor", "--metrics-bind-address=:8443", "tokenreviews",
-				"kind: UnifiController", `api-key: "s3cret"`, "name: home-api-key", "unifi-operator:dev"},
+				"kind: UnifiController", `api-key: "s3cret"`, "name: home-unifi-auth", "apiKeySecretRef:",
+				"unifi-operator:dev"},
+			notWant: []string{"credentialsSecretRef:"},
+		},
+		{
+			name: "credentials (default auth)",
+			args: []string{"--set", "unifiController.enabled=true",
+				"--set", "unifiController.username=operator", "--set", "unifiController.password=pw"},
+			want: []string{"credentialsSecretRef:", `username: "operator"`, `password: "pw"`,
+				"usernameKey: username", "passwordKey: password"},
+			notWant: []string{"apiKeySecretRef:"},
 		},
 		{
 			name:    "existing secret",
 			args:    []string{"--set", "unifiController.enabled=true", "--set", "unifiController.existingSecret=mine"},
-			want:    []string{"kind: UnifiController", "name: mine"},
+			want:    []string{"kind: UnifiController", "credentialsSecretRef:", "name: mine"},
 			notWant: []string{"kind: Secret"},
 		},
 		{
@@ -97,9 +108,18 @@ func TestRender(t *testing.T) {
 	}
 }
 
-func TestControllerWithoutKeyFails(t *testing.T) {
-	out, err := helmTemplate(t, "--set", "unifiController.enabled=true")
-	if err == nil || !strings.Contains(out, "requires unifiController.apiKey") {
-		t.Fatalf("expected a helpful failure, got err=%v\n%s", err, out)
+func TestControllerWithoutSecretFails(t *testing.T) {
+	cases := map[string][]string{
+		"requires unifiController.username": {"--set", "unifiController.enabled=true"},
+		"requires unifiController.apiKey": {"--set", "unifiController.enabled=true",
+			"--set", "unifiController.auth=apiKey"},
+		"must be credentials or apiKey": {"--set", "unifiController.enabled=true",
+			"--set", "unifiController.auth=token"},
+	}
+	for want, args := range cases {
+		out, err := helmTemplate(t, args...)
+		if err == nil || !strings.Contains(out, want) {
+			t.Errorf("expected failure containing %q, got err=%v\n%s", want, err, out)
+		}
 	}
 }

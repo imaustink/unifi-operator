@@ -2,9 +2,11 @@ unifi-operator {{ .Chart.AppVersion }} is installed in namespace {{ .Release.Nam
 
 {{- if not .Values.unifiController.enabled }}
 
-Connect it to your console (UniFi OS > Settings > Control Plane > Integrations > Create API Key):
+Connect it to your console with a local admin account
+(UniFi OS > Admins & Users > Add, "Restrict to local access only"):
 
-  kubectl -n <namespace> create secret generic unifi-api --from-literal=api-key=<key>
+  kubectl -n <namespace> create secret generic unifi-login \
+    --from-literal=username=<user> --from-literal=password=<password>
   kubectl -n <namespace> apply -f - <<YAML
   apiVersion: unifi.imaustink.github.io/v1alpha1
   kind: UnifiController
@@ -12,7 +14,7 @@ Connect it to your console (UniFi OS > Settings > Control Plane > Integrations >
     name: home
   spec:
     url: https://192.168.1.1
-    apiKeySecretRef: {name: unifi-api, key: api-key}
+    credentialsSecretRef: {name: unifi-login}
     insecureSkipVerify: true
   YAML
 {{- end }}

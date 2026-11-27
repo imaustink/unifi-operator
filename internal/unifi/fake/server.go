@@ -17,7 +17,10 @@ import (
 type Server struct {
 	// Server is set by NewServer only.
 	*httptest.Server
+	// APIKey enables X-API-KEY auth when non-empty.
 	APIKey string
+	// Username and Password enable session login (POST /api/auth/login) when non-empty.
+	Username, Password string
 	// HideSecrets strips x_* fields (passphrases) from responses, like controllers
 	// accessed with a read-limited key do.
 	HideSecrets bool
@@ -27,6 +30,64 @@ type Server struct {
 	apGroups    []map[string]any
 	// Requests counts requests by "METHOD collection", e.g. "PUT portforward".
 	Requests map[string]int
+	// sessions maps a TOKEN cookie to its CSRF token.
+	sessions map[string]string
+	logins   int
+}
+
+// Logins returns how many successful logins the server has seen.
+func (s *Server) Logins() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.logins
+}
+
+// ExpireSessions drops every session, as a console restart or timeout does.
+func (s *Server) ExpireSessions() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessions = map[string]string{}
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var creds struct{ Username, Password string }
+	if err := json.NewDecoder(r.Body).Decode(&creds); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "BAD_REQUEST", "message": "Bad request"})
+		return
+	}
+	if s.Username == "" || creds.Username != s.Username || creds.Password != s.Password {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"code": "AUTHENTICATION_FAILED_INVALID_CREDENTIALS", "message": "Invalid username or password"})
+		return
+	}
+	token, csrf := randomHex(16), randomHex(16)
+	s.sessions[token] = csrf
+	s.logins++
+	http.SetCookie(w, &http.Cookie{Name: "TOKEN", Value: token, Path: "/", HttpOnly: true})
+	w.Header().Set("X-CSRF-Token", csrf)
+	writeJSON(w, http.StatusOK, map[string]any{"username": creds.Username})
+}
+
+// authorize checks the API key or the session cookie, and the CSRF token on writes.
+func (s *Server) authorize(r *http.Request) (int, string) {
+	if s.APIKey != "" && r.Header.Get("X-API-KEY") == s.APIKey {
+		return 0, ""
+	}
+	if ck, err := r.Cookie("TOKEN"); err == nil {
+		if csrf, ok := s.sessions[ck.Value]; ok {
+			if r.Method != http.MethodGet && r.Header.Get("X-CSRF-Token") != csrf {
+				return http.StatusForbidden, "Invalid CSRF token"
+			}
+			return 0, ""
+		}
+	}
+	return http.StatusUnauthorized, "Unauthorized"
 }
 
 // NewServer starts a fake controller on a local test listener. Call Close when done.
@@ -42,6 +103,7 @@ func New(apiKey string) *Server {
 	s := &Server{
 		APIKey:      apiKey,
 		collections: map[string]map[string]map[string]any{},
+		sessions:    map[string]string{},
 		Requests:    map[string]int{},
 		apGroups: []map[string]any{
 			{"_id": "apgroup-default", "name": "All APs", "attr_no_delete": true, "attr_hidden_id": "default"},
@@ -135,8 +197,15 @@ func fail(w http.ResponseWriter, msg string) {
 }
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("X-API-KEY") != s.APIKey {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"code": "UNAUTHORIZED", "message": "Unauthorized"})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if r.URL.Path == "/api/auth/login" && r.Method == http.MethodPost {
+		s.handleLogin(w, r)
+		return
+	}
+	if code, msg := s.authorize(r); code != 0 {
+		writeJSON(w, code, map[string]any{"code": strings.ToUpper(strings.ReplaceAll(msg, " ", "_")), "message": msg})
 		return
 	}
 	path, found := strings.CutPrefix(r.URL.Path, "/proxy/network")
@@ -145,9 +214,6 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	switch {
 	case len(parts) == 5 && parts[0] == "v2" && parts[4] == "apgroups": // /v2/api/site/{site}/apgroups

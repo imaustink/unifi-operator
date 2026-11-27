@@ -50,7 +50,7 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 			Spec: unifiv1alpha1.UnifiControllerSpec{
 				URL:             api.URL,
 				Site:            "default",
-				APIKeySecretRef: unifiv1alpha1.SecretKeySelector{Name: "unifi-api", Key: "api-key"},
+				APIKeySecretRef: &unifiv1alpha1.SecretKeySelector{Name: "unifi-api", Key: "api-key"},
 				APIStyle:        "UnifiOS",
 				SyncInterval:    &metav1.Duration{Duration: 7 * time.Minute},
 			},
@@ -386,5 +386,62 @@ func TestInvalidSpecs(t *testing.T) {
 	}
 	if len(e.api.Objects("wlanconf")) != 0 {
 		t.Fatal("nothing should be created for invalid specs")
+	}
+}
+
+func TestCredentialsLogin(t *testing.T) {
+	pf := portForward("ssh")
+	pf.Spec.ControllerRef.Name = "home-login"
+	creds := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "unifi-login"},
+		Data:       map[string][]byte{"username": []byte("operator"), "password": []byte("hunter22")},
+	}
+	e := newEnv(t, pf, creds)
+	e.api.APIKey = "" // this console only accepts session login
+	e.api.Username, e.api.Password = "operator", "hunter22"
+	uc := &unifiv1alpha1.UnifiController{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "home-login"},
+		Spec: unifiv1alpha1.UnifiControllerSpec{
+			URL:                  e.api.URL,
+			CredentialsSecretRef: &unifiv1alpha1.CredentialsSecretRef{Name: "unifi-login"},
+		},
+	}
+	if err := e.kube.Create(e.ctx, uc); err != nil {
+		t.Fatal(err)
+	}
+
+	health := &UnifiControllerReconciler{Client: e.kube}
+	r := NewPortForwardReconciler(e.kube)
+	e.reconcile(health, "home-login")
+	e.reconcile(r, "ssh")
+	e.reconcile(r, "ssh")
+	e.reconcile(health, "home-login")
+
+	e.get(uc, "home-login")
+	if !meta.IsStatusConditionTrue(uc.Status.Conditions, unifiv1alpha1.ConditionReady) {
+		t.Fatalf("controller not ready: %+v", uc.Status.Conditions)
+	}
+	e.get(pf, "ssh")
+	if c := ready(t, &pf.Status); c.Status != metav1.ConditionTrue {
+		t.Fatalf("port forward not synced: %s", c.Message)
+	}
+	if n := e.api.Logins(); n != 1 {
+		t.Fatalf("expected the session to be reused across reconciles, got %d logins", n)
+	}
+
+	// Rotating the password builds a new client and logs in again.
+	e.api.Password = "rotated-pw"
+	creds.Data["password"] = []byte("rotated-pw")
+	if err := e.kube.Update(e.ctx, creds); err != nil {
+		t.Fatal(err)
+	}
+	e.api.ExpireSessions()
+	e.reconcile(r, "ssh")
+	e.get(pf, "ssh")
+	if c := ready(t, &pf.Status); c.Status != metav1.ConditionTrue {
+		t.Fatalf("not ready after rotation: %s", c.Message)
+	}
+	if n := e.api.Logins(); n != 2 {
+		t.Fatalf("expected a fresh login after rotation, got %d", n)
 	}
 }

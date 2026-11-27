@@ -62,7 +62,9 @@ spec:
               apiKeySecretRef:
                 description: |-
                   apiKeySecretRef selects the Secret key holding an API key
-                  (UniFi OS > Settings > Control Plane > Integrations).
+                  (UniFi OS > Settings > Control Plane > Integrations). Not every firmware
+                  accepts API keys on the API this operator uses; if the controller answers
+                  401, use credentialsSecretRef.
                 properties:
                   key:
                     description: key within the Secret.
@@ -85,6 +87,27 @@ spec:
                 - UnifiOS
                 - Standalone
                 type: string
+              credentialsSecretRef:
+                description: |-
+                  credentialsSecretRef selects a Secret with the username and password of a
+                  local admin (UniFi OS > Admins & Users, "Restrict to local access only").
+                  Session login works on every controller version. Recommended.
+                properties:
+                  name:
+                    description: name of the Secret.
+                    minLength: 1
+                    type: string
+                  passwordKey:
+                    default: password
+                    description: passwordKey is the key holding the password.
+                    type: string
+                  usernameKey:
+                    default: username
+                    description: usernameKey is the key holding the username.
+                    type: string
+                required:
+                - name
+                type: object
               insecureSkipVerify:
                 description: insecureSkipVerify disables TLS verification (consoles
                   ship self-signed certificates).
@@ -104,9 +127,11 @@ spec:
                 pattern: ^https?://
                 type: string
             required:
-            - apiKeySecretRef
             - url
             type: object
+            x-kubernetes-validations:
+            - message: set exactly one of apiKeySecretRef and credentialsSecretRef
+              rule: has(self.apiKeySecretRef) != has(self.credentialsSecretRef)
           status:
             description: UnifiControllerStatus is the observed state of a UnifiController.
             properties:

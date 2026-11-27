@@ -1,5 +1,7 @@
-# Create the API key in UniFi OS: Settings > Control Plane > Integrations > Create API Key, then:
-#   kubectl create secret generic unifi-api --from-literal=api-key=<key>
+# A local admin for the operator: UniFi OS > Admins & Users > Add Admin,
+# "Restrict to local access only", role with Network admin rights. Then:
+#   kubectl create secret generic unifi-login \
+#     --from-literal=username=<user> --from-literal=password=<password>
 apiVersion: unifi.imaustink.github.io/v1alpha1
 kind: UnifiController
 metadata:
@@ -7,8 +9,10 @@ metadata:
 spec:
   url: https://192.168.1.1
   site: default
-  apiKeySecretRef:
-    name: unifi-api
-    key: api-key
+  credentialsSecretRef:
+    name: unifi-login            # keys: username, password
+  # Or an API key (UniFi OS > Settings > Control Plane > Integrations). Not
+  # every firmware accepts keys on the API this operator uses:
+  # apiKeySecretRef: {name: unifi-api, key: api-key}
   insecureSkipVerify: true   # consoles ship self-signed certificates
   syncInterval: 10m

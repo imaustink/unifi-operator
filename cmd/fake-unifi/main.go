@@ -2,6 +2,7 @@
 // operator's tests. It is for end-to-end tests and local development only.
 //
 //	FAKE_UNIFI_API_KEY=dev go run ./cmd/fake-unifi --listen :8080
+//	FAKE_UNIFI_USERNAME=admin FAKE_UNIFI_PASSWORD=pw go run ./cmd/fake-unifi
 package main
 
 import (
@@ -21,10 +22,12 @@ func main() {
 	flag.Parse()
 
 	key := os.Getenv("FAKE_UNIFI_API_KEY")
-	if key == "" {
-		log.Fatal("FAKE_UNIFI_API_KEY must be set")
+	user, pass := os.Getenv("FAKE_UNIFI_USERNAME"), os.Getenv("FAKE_UNIFI_PASSWORD")
+	if key == "" && (user == "" || pass == "") {
+		log.Fatal("set FAKE_UNIFI_API_KEY and/or FAKE_UNIFI_USERNAME and FAKE_UNIFI_PASSWORD")
 	}
 	s := fake.New(key)
+	s.Username, s.Password = user, pass
 	s.HideSecrets = *hideSecrets
 
 	mux := http.NewServeMux()
