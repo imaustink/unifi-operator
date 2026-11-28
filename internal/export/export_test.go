@@ -1,0 +1,182 @@
+package export_test
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"maps"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	unifiv1alpha1 "github.com/imaustink/unifi-operator/api/v1alpha1"
+	"github.com/imaustink/unifi-operator/internal/controller"
+	"github.com/imaustink/unifi-operator/internal/export"
+	"github.com/imaustink/unifi-operator/internal/unifi"
+	"github.com/imaustink/unifi-operator/internal/unifi/fake"
+)
+
+// realistic seeds objects shaped like a UniFi Network 9-11 controller's.
+func realistic(s *fake.Server) {
+	s.Mutate("networkconf", "net-default", func(o map[string]any) {
+		maps.Copy(o, map[string]any{"enabled": true, "networkgroup": "LAN", "vlan_enabled": false,
+			"dhcpd_enabled": true, "dhcpd_start": "192.168.1.6", "dhcpd_stop": "192.168.1.254",
+			"dhcpd_dns_enabled": false, "internet_access_enabled": true, "igmp_snooping": false, "domain_name": ""})
+	})
+	s.Seed("networkconf", map[string]any{"_id": "net-iot", "name": "IoT", "purpose": "corporate", "enabled": true,
+		"networkgroup": "LAN", "vlan_enabled": true, "vlan": "20", "ip_subnet": "192.168.20.1/24",
+		"dhcpd_enabled": true, "dhcpd_start": "192.168.20.10", "dhcpd_stop": "192.168.20.200",
+		"dhcpd_leasetime": float64(86400), "dhcpd_dns_enabled": true, "dhcpd_dns_1": "1.1.1.1", "dhcpd_dns_2": "9.9.9.9",
+		"dhcpd_dns_3": "", "dhcpd_dns_4": "", "internet_access_enabled": false, "igmp_snooping": true,
+		"domain_name": "iot.lan"})
+	s.Seed("networkconf", map[string]any{"_id": "net-wan", "name": "Internet 1", "purpose": "wan"})
+	s.Seed("networkconf", map[string]any{"_id": "net-vpn", "name": "Teleport", "purpose": "remote-user-vpn"})
+
+	s.Seed("wlanconf", map[string]any{"name": "Home", "enabled": true, "security": "wpapsk", "wpa_mode": "wpa2",
+		"wpa_enc": "ccmp", "wpa3_support": true, "wpa3_transition": true, "pmf_mode": "optional",
+		"x_passphrase": "home-passphrase", "networkconf_id": "net-default", "wlan_band": "both", "hide_ssid": false,
+		"is_guest": false, "l2_isolation": false, "ap_group_ids": []any{"apgroup-default"}})
+	s.Seed("wlanconf", map[string]any{"name": "Things", "enabled": true, "security": "wpapsk", "wpa_mode": "wpa2",
+		"wpa_enc": "ccmp", "wpa3_support": false, "wpa3_transition": false, "pmf_mode": "disabled",
+		"x_passphrase": "things-passphrase", "networkconf_id": "net-iot", "wlan_band": "2g", "hide_ssid": true,
+		"is_guest": false, "l2_isolation": true, "ap_group_ids": []any{"apgroup-default"}})
+	s.Seed("wlanconf", map[string]any{"name": "Corp", "security": "wpaeap", "networkconf_id": "net-default"})
+
+	s.Seed("portforward", map[string]any{"name": "HTTPS", "enabled": true, "proto": "tcp", "dst_port": "443",
+		"fwd": "192.168.1.50", "fwd_port": "443", "src": "any", "pfwd_interface": "wan", "log": false})
+	s.Seed("portforward", map[string]any{"name": "Plex (remote)", "enabled": false, "proto": "tcp_udp",
+		"dst_port": "32400", "fwd": "192.168.1.60", "fwd_port": "32401", "src": "203.0.113.0/24",
+		"pfwd_interface": "both", "log": true})
+	s.Seed("portforward", map[string]any{"name": "Odd", "proto": "tcp", "dst_port": "22", "fwd": "192.168.1.2",
+		"pfwd_interface": "wan3"})
+}
+
+func TestExportRoundTripsThroughObserveMode(t *testing.T) {
+	ctx := context.Background()
+	api := fake.NewServer("k")
+	defer api.Close()
+	api.HideSecrets = true
+	realistic(api)
+	uc, _ := unifi.New(unifi.Config{BaseURL: api.URL, APIKey: "k"})
+
+	res, err := export.Export(ctx, uc, export.Options{Namespace: "unifi", ControllerRef: "home",
+		Mode: unifiv1alpha1.ModeObserve, DeletionPolicy: unifiv1alpha1.DeletionPolicyOrphan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Networks) != 2 || len(res.WiFi) != 2 || len(res.PortForwards) != 2 || len(res.Skipped) != 4 {
+		t.Fatalf("counts: nets=%d wifi=%d pf=%d skipped=%v", len(res.Networks), len(res.WiFi),
+			len(res.PortForwards), res.Skipped)
+	}
+	for _, it := range append(append(append([]export.Item{}, res.Networks...), res.WiFi...), res.PortForwards...) {
+		if len(it.Pending) != 0 {
+			t.Errorf("%s does not round-trip: %v", it.Object.GetName(), it.Pending)
+		}
+	}
+	out, err := res.YAML([]string{"test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`wlanconf "Corp": security "wpaeap"`, `networkconf "Internet 1"`,
+		`portforward "Odd": WAN interface "wan3"`, "name: plex-remote", "networkRef:", "name: Plex (remote)",
+		"mode: Observe", "deletionPolicy: Orphan"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("output is missing %q", want)
+		}
+	}
+	if strings.Contains(string(out), "passphrase") && !strings.Contains(string(out), "passphrases are not exported") {
+		t.Error("passphrases must never be exported")
+	}
+
+	// Apply the YAML to a cluster and run the real reconcilers in Observe mode.
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = unifiv1alpha1.AddToScheme(scheme)
+	objs := []client.Object{
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "unifi", Name: "k"}, Data: map[string][]byte{"k": []byte("k")}},
+		&unifiv1alpha1.UnifiController{ObjectMeta: metav1.ObjectMeta{Namespace: "unifi", Name: "home"},
+			Spec: unifiv1alpha1.UnifiControllerSpec{URL: api.URL, APIKeySecretRef: &unifiv1alpha1.SecretKeySelector{Name: "k", Key: "k"}}},
+	}
+	dec := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(out), 4096)
+	for {
+		var u unstructured.Unstructured
+		if err := dec.Decode(&u.Object); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if len(u.Object) == 0 {
+			continue
+		}
+		typed, err := scheme.New(u.GroupVersionKind())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, typed); err != nil {
+			t.Fatal(err)
+		}
+		objs = append(objs, typed.(client.Object))
+	}
+	kube := fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+		WithStatusSubresource(&unifiv1alpha1.Network{}, &unifiv1alpha1.WirelessNetwork{}, &unifiv1alpha1.PortForward{}).Build()
+
+	type rec interface {
+		Reconcile(context.Context, ctrl.Request) (ctrl.Result, error)
+	}
+	run := func(r rec, items []export.Item, get func() unifiv1alpha1.Managed) {
+		for _, it := range items {
+			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "unifi", Name: it.Object.GetName()}}); err != nil {
+				t.Fatal(err)
+			}
+			obj := get()
+			if err := kube.Get(ctx, types.NamespacedName{Namespace: "unifi", Name: it.Object.GetName()}, obj); err != nil {
+				t.Fatal(err)
+			}
+			c := meta.FindStatusCondition(obj.GetManagedStatus().Conditions, unifiv1alpha1.ConditionReady)
+			if c == nil || c.Reason != unifiv1alpha1.ReasonInSync || obj.GetManagedStatus().ID != it.ID {
+				t.Errorf("%s: expected InSync bound to %s, got %+v", it.Object.GetName(), it.ID, c)
+			}
+		}
+	}
+	run(controller.NewNetworkReconciler(kube), res.Networks, func() unifiv1alpha1.Managed { return &unifiv1alpha1.Network{} })
+	run(controller.NewWirelessNetworkReconciler(kube), res.WiFi, func() unifiv1alpha1.Managed { return &unifiv1alpha1.WirelessNetwork{} })
+	run(controller.NewPortForwardReconciler(kube), res.PortForwards, func() unifiv1alpha1.Managed { return &unifiv1alpha1.PortForward{} })
+	for _, c := range []string{"networkconf", "wlanconf", "portforward"} {
+		if n := api.Count("POST", c) + api.Count("PUT", c) + api.Count("DELETE", c); n != 0 {
+			t.Errorf("%s: %d writes during export/observe", c, n)
+		}
+	}
+}
+
+func TestExportReportsFieldsThatWouldChange(t *testing.T) {
+	api := fake.NewServer("k")
+	defer api.Close()
+	// pmf_mode "optional" with plain WPA2 is something the CRD can't express:
+	// Manage mode would set it to "disabled", and the export must say so.
+	api.Seed("wlanconf", map[string]any{"name": "Legacy", "enabled": true, "security": "wpapsk", "wpa_mode": "wpa2",
+		"wpa_enc": "ccmp", "wpa3_support": false, "wpa3_transition": false, "pmf_mode": "optional",
+		"networkconf_id": "net-default", "wlan_band": "both", "ap_group_ids": []any{"apgroup-default"}})
+	uc, _ := unifi.New(unifi.Config{BaseURL: api.URL, APIKey: "k"})
+	res, err := export.Export(context.Background(), uc, export.Options{Namespace: "u", ControllerRef: "home",
+		Mode: unifiv1alpha1.ModeObserve, DeletionPolicy: unifiv1alpha1.DeletionPolicyOrphan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.WiFi) != 1 || strings.Join(res.WiFi[0].Pending, ",") != "pmf_mode" {
+		t.Fatalf("expected pmf_mode to be reported, got %+v", res.WiFi)
+	}
+	if s := strings.Join(res.Summary(), "\n"); !strings.Contains(s, "WirelessNetwork/legacy: pmf_mode") {
+		t.Fatalf("summary should list it:\n%s", s)
+	}
+}

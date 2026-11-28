@@ -1,0 +1,354 @@
+// Package export turns an existing UniFi configuration into unifi-operator
+// resources, so a running network can be brought under GitOps by adoption.
+//
+// Every generated resource uses the object's exact UniFi name (so the operator
+// adopts it instead of creating a duplicate), and is checked by running it
+// back through the operator's own Desired() logic against the live object:
+// any field Manage mode would change is reported. Objects the CRDs can't
+// represent faithfully are skipped with a reason.
+package export
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	unifiv1alpha1 "github.com/imaustink/unifi-operator/api/v1alpha1"
+	"github.com/imaustink/unifi-operator/internal/controller"
+	"github.com/imaustink/unifi-operator/internal/unifi"
+)
+
+// Options control the generated resources.
+type Options struct {
+	Namespace      string
+	ControllerRef  string
+	Mode           unifiv1alpha1.ManagementMode
+	DeletionPolicy unifiv1alpha1.DeletionPolicy
+}
+
+// Skip is a UniFi object that was not exported.
+type Skip struct {
+	Collection, Name, Reason string
+}
+
+// Item is one exported resource with the result of its round-trip check.
+type Item struct {
+	Object  client.Object
+	ID      string
+	Pending []string
+}
+
+// Result is everything Export found.
+type Result struct {
+	Networks     []Item
+	WiFi         []Item
+	PortForwards []Item
+	Skipped      []Skip
+}
+
+var (
+	portPattern = regexp.MustCompile(`^[0-9]+([-,][0-9]+)*$`)
+	subnetRe    = regexp.MustCompile(`^[0-9.]+/[0-9]{1,2}$`)
+	nonDNS      = regexp.MustCompile(`[^a-z0-9]+`)
+)
+
+func str(o unifi.Object, k string) string {
+	switch v := o[k].(type) {
+	case string:
+		return v
+	case float64:
+		return fmt.Sprintf("%d", int64(v))
+	case nil:
+		return ""
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+func boolean(o unifi.Object, k string) bool { b, _ := o[k].(bool); return b }
+
+func ptr[T any](v T) *T { return &v }
+
+// names hands out unique DNS-1123 names per kind.
+type names map[string]bool
+
+func (n names) take(display, fallback string) string {
+	base := strings.Trim(nonDNS.ReplaceAllString(strings.ToLower(display), "-"), "-")
+	if base == "" {
+		base = fallback
+	}
+	if len(base) > 55 {
+		base = strings.TrimRight(base[:55], "-")
+	}
+	name := base
+	for i := 2; n[name]; i++ {
+		name = fmt.Sprintf("%s-%d", base, i)
+	}
+	n[name] = true
+	return name
+}
+
+func (o Options) managed() unifiv1alpha1.ManagedSpec {
+	return unifiv1alpha1.ManagedSpec{
+		ControllerRef:  unifiv1alpha1.LocalObjectReference{Name: o.ControllerRef},
+		DeletionPolicy: o.DeletionPolicy,
+		Mode:           o.Mode,
+	}
+}
+
+func (o Options) meta(name string) metav1.ObjectMeta {
+	return metav1.ObjectMeta{Name: name, Namespace: o.Namespace}
+}
+
+// Export reads networks, WiFi networks and port forwards from uc.
+func Export(ctx context.Context, uc *unifi.Client, opts Options) (*Result, error) {
+	res := &Result{}
+	nets, err := uc.List(ctx, "networkconf")
+	if err != nil {
+		return nil, fmt.Errorf("listing networks: %w", err)
+	}
+	wlans, err := uc.List(ctx, "wlanconf")
+	if err != nil {
+		return nil, fmt.Errorf("listing WiFi networks: %w", err)
+	}
+	pfwds, err := uc.List(ctx, "portforward")
+	if err != nil {
+		return nil, fmt.Errorf("listing port forwards: %w", err)
+	}
+	for _, l := range [][]unifi.Object{nets, wlans, pfwds} {
+		sort.Slice(l, func(i, j int) bool { return l[i].Name() < l[j].Name() })
+	}
+
+	netNames, netByID := names{}, map[string]string{} // UniFi id -> k8s name
+	for _, o := range nets {
+		n, reason := toNetwork(o, opts, netNames)
+		if n == nil {
+			res.Skipped = append(res.Skipped, Skip{"networkconf", o.Name(), reason})
+			continue
+		}
+		netByID[o.ID()] = n.Name
+		res.Networks = append(res.Networks, Item{Object: n, ID: o.ID()})
+	}
+	netNameByID := map[string]string{}
+	for _, o := range nets {
+		netNameByID[o.ID()] = o.Name()
+	}
+	wifiNames := names{}
+	for _, o := range wlans {
+		w, reason := toWiFi(o, opts, wifiNames, netByID, netNameByID)
+		if w == nil {
+			res.Skipped = append(res.Skipped, Skip{"wlanconf", o.Name(), reason})
+			continue
+		}
+		res.WiFi = append(res.WiFi, Item{Object: w, ID: o.ID()})
+	}
+	pfNames := names{}
+	for _, o := range pfwds {
+		p, reason := toPortForward(o, opts, pfNames)
+		if p == nil {
+			res.Skipped = append(res.Skipped, Skip{"portforward", o.Name(), reason})
+			continue
+		}
+		res.PortForwards = append(res.PortForwards, Item{Object: p, ID: o.ID()})
+	}
+
+	if err := roundTrip(ctx, uc, res, nets, wlans, pfwds); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func toNetwork(o unifi.Object, opts Options, used names) (*unifiv1alpha1.Network, string) {
+	purpose := str(o, "purpose")
+	if !slices.Contains([]string{"corporate", "guest", "vlan-only"}, purpose) {
+		return nil, fmt.Sprintf("purpose %q is not supported (corporate, guest, vlan-only)", purpose)
+	}
+	if e, ok := o["enabled"].(bool); ok && !e {
+		return nil, "disabled (Network has no enabled field yet)"
+	}
+	spec := unifiv1alpha1.NetworkSpec{ManagedSpec: opts.managed(), Name: o.Name(), Purpose: purpose}
+	if boolean(o, "vlan_enabled") {
+		var v int32
+		if _, err := fmt.Sscan(str(o, "vlan"), &v); err != nil || v < 2 || v > 4009 {
+			return nil, fmt.Sprintf("VLAN %q is outside 2-4009", str(o, "vlan"))
+		}
+		spec.VLAN = &v
+	} else if purpose == "vlan-only" {
+		return nil, "vlan-only network without a VLAN id"
+	}
+	if g := str(o, "networkgroup"); g != "" && g != "LAN" {
+		spec.NetworkGroup = g
+	}
+	spec.IGMPSnooping = boolean(o, "igmp_snooping")
+	if v, ok := o["internet_access_enabled"].(bool); ok && !v {
+		spec.InternetAccess = ptr(false)
+	}
+	if purpose != "vlan-only" {
+		spec.Subnet = str(o, "ip_subnet")
+		if !subnetRe.MatchString(spec.Subnet) {
+			return nil, fmt.Sprintf("subnet %q is not an IPv4 gateway/prefix", spec.Subnet)
+		}
+		spec.DomainName = str(o, "domain_name")
+		dhcp := &unifiv1alpha1.NetworkDHCP{}
+		if !boolean(o, "dhcpd_enabled") {
+			dhcp.Enabled = ptr(false)
+		} else {
+			dhcp.Start, dhcp.Stop = str(o, "dhcpd_start"), str(o, "dhcpd_stop")
+			if lt := str(o, "dhcpd_leasetime"); lt != "" {
+				var v int32
+				if _, err := fmt.Sscan(lt, &v); err == nil && v >= 60 {
+					dhcp.LeaseTime = &v
+				}
+			}
+			if boolean(o, "dhcpd_dns_enabled") {
+				for i := 1; i <= 4; i++ {
+					if d := str(o, fmt.Sprintf("dhcpd_dns_%d", i)); d != "" {
+						dhcp.DNSServers = append(dhcp.DNSServers, d)
+					}
+				}
+			}
+		}
+		spec.DHCP = dhcp
+	}
+	n := &unifiv1alpha1.Network{ObjectMeta: opts.meta(used.take(o.Name(), "network")), Spec: spec}
+	n.SetGroupVersionKind(unifiv1alpha1.GroupVersion.WithKind("Network"))
+	return n, ""
+}
+
+func toWiFi(o unifi.Object, opts Options, used names, netByID, netNameByID map[string]string) (
+	*unifiv1alpha1.WirelessNetwork, string) {
+	security := str(o, "security")
+	if security != "wpapsk" && security != "open" {
+		return nil, fmt.Sprintf("security %q is not supported (wpapsk, open)", security)
+	}
+	if len(o.Name()) > 32 {
+		return nil, "SSID longer than 32 characters"
+	}
+	spec := unifiv1alpha1.WirelessNetworkSpec{
+		ManagedSpec: opts.managed(), Name: o.Name(), Security: security,
+		Hidden: boolean(o, "hide_ssid"), Guest: boolean(o, "is_guest"), ClientIsolation: boolean(o, "l2_isolation"),
+	}
+	if e, ok := o["enabled"].(bool); ok && !e {
+		spec.Enabled = ptr(false)
+	}
+	if security == "wpapsk" {
+		switch {
+		case boolean(o, "wpa3_support") && boolean(o, "wpa3_transition"):
+			spec.WPAMode = "wpa2-wpa3"
+		case boolean(o, "wpa3_support"):
+			spec.WPAMode = "wpa3"
+		default:
+			spec.WPAMode = "wpa2"
+		}
+	}
+	if b := str(o, "wlan_band"); slices.Contains([]string{"both", "2g", "5g"}, b) {
+		spec.Band = b
+	}
+	if id := str(o, "networkconf_id"); id != "" {
+		if k8s, ok := netByID[id]; ok {
+			spec.NetworkRef = &unifiv1alpha1.LocalObjectReference{Name: k8s}
+		} else if n := netNameByID[id]; n != "" {
+			spec.NetworkName = n
+		}
+	}
+	w := &unifiv1alpha1.WirelessNetwork{ObjectMeta: opts.meta(used.take(o.Name(), "wifi")), Spec: spec}
+	w.SetGroupVersionKind(unifiv1alpha1.GroupVersion.WithKind("WirelessNetwork"))
+	return w, ""
+}
+
+func toPortForward(o unifi.Object, opts Options, used names) (*unifiv1alpha1.PortForward, string) {
+	proto := str(o, "proto")
+	if !slices.Contains([]string{"tcp", "udp", "tcp_udp"}, proto) {
+		return nil, fmt.Sprintf("protocol %q is not supported (tcp, udp, tcp_udp)", proto)
+	}
+	wan, fwdPort := str(o, "dst_port"), str(o, "fwd_port")
+	if !portPattern.MatchString(wan) {
+		return nil, fmt.Sprintf("WAN port %q is not a port, range or list", wan)
+	}
+	if fwdPort != "" && !portPattern.MatchString(fwdPort) {
+		return nil, fmt.Sprintf("forward port %q is not a port, range or list", fwdPort)
+	}
+	iface := str(o, "pfwd_interface")
+	if iface == "" {
+		iface = "wan"
+	}
+	if !slices.Contains([]string{"wan", "wan2", "both"}, iface) {
+		return nil, fmt.Sprintf("WAN interface %q is not supported (wan, wan2, both)", iface)
+	}
+	spec := unifiv1alpha1.PortForwardSpec{
+		ManagedSpec: opts.managed(), Name: o.Name(), Protocol: proto,
+		WANPort: wan, ForwardIP: str(o, "fwd"), Log: boolean(o, "log"),
+	}
+	if spec.ForwardIP == "" {
+		return nil, "no forward IP"
+	}
+	if fwdPort != "" && fwdPort != wan {
+		spec.ForwardPort = fwdPort
+	}
+	if src := str(o, "src"); src != "" && src != "any" {
+		spec.Source = src
+	}
+	if iface != "wan" {
+		spec.WANInterface = iface
+	}
+	if e, ok := o["enabled"].(bool); ok && !e {
+		spec.Enabled = ptr(false)
+	}
+	p := &unifiv1alpha1.PortForward{ObjectMeta: opts.meta(used.take(o.Name(), "portforward")), Spec: spec}
+	p.SetGroupVersionKind(unifiv1alpha1.GroupVersion.WithKind("PortForward"))
+	return p, ""
+}
+
+// roundTrip runs every exported resource through the operator's Desired()
+// against the live object and records what Manage mode would change.
+func roundTrip(ctx context.Context, uc *unifi.Client, res *Result, nets, wlans, pfwds []unifi.Object) error {
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = unifiv1alpha1.AddToScheme(scheme)
+	b := fakeclient.NewClientBuilder().WithScheme(scheme)
+	for _, it := range res.Networks {
+		n := it.Object.(*unifiv1alpha1.Network).DeepCopy()
+		n.Status.ID = it.ID // so networkRef resolves like it will once synced
+		b = b.WithObjects(n)
+	}
+	kube := b.Build()
+	byID := func(l []unifi.Object) map[string]unifi.Object {
+		m := map[string]unifi.Object{}
+		for _, o := range l {
+			m[o.ID()] = o
+		}
+		return m
+	}
+	check := func(items []Item, live map[string]unifi.Object, desired func(client.Object) (*controller.Desired, error)) error {
+		for i := range items {
+			d, err := desired(items[i].Object)
+			if err != nil {
+				return fmt.Errorf("%s: %w", items[i].Object.GetName(), err)
+			}
+			items[i].Pending = controller.PendingChanges(live[items[i].ID], d)
+		}
+		return nil
+	}
+	if err := check(res.Networks, byID(nets), func(o client.Object) (*controller.Desired, error) {
+		return controller.NetworkKind{}.Desired(ctx, kube, uc, o.(*unifiv1alpha1.Network))
+	}); err != nil {
+		return err
+	}
+	if err := check(res.WiFi, byID(wlans), func(o client.Object) (*controller.Desired, error) {
+		return controller.WirelessNetworkKind{}.Desired(ctx, kube, uc, o.(*unifiv1alpha1.WirelessNetwork))
+	}); err != nil {
+		return err
+	}
+	return check(res.PortForwards, byID(pfwds), func(o client.Object) (*controller.Desired, error) {
+		return controller.PortForwardKind{}.Desired(ctx, kube, uc, o.(*unifiv1alpha1.PortForward))
+	})
+}

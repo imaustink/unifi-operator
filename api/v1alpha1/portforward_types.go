@@ -60,7 +60,9 @@ type PortForwardSpec struct {
 // +kubebuilder:printcolumn:name="WAN Port",type=string,JSONPath=`.spec.wanPort`
 // +kubebuilder:printcolumn:name="Forward",type=string,JSONPath=`.spec.forwardIP`
 // +kubebuilder:printcolumn:name="Port",type=string,JSONPath=`.spec.forwardPort`
+// +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.mode`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // PortForward is a UniFi port forwarding rule.

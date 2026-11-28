@@ -26,8 +26,14 @@ spec:
     - jsonPath: .spec.subnet
       name: Subnet
       type: string
+    - jsonPath: .spec.mode
+      name: Mode
+      type: string
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
       type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
@@ -113,6 +119,17 @@ spec:
                 description: internetAccess allows clients on this network to reach
                   the internet.
                 type: boolean
+              mode:
+                default: Manage
+                description: |-
+                  mode Observe binds to the existing UniFi object (by name) and reports in
+                  status.pendingChanges what Manage would change, without writing anything
+                  and without deleting on removal. Use it to check an adopted object before
+                  handing it to the operator.
+                enum:
+                - Manage
+                - Observe
+                type: string
               name:
                 description: name of the network in UniFi. Defaults to metadata.name.
                   Used to adopt existing networks.
@@ -229,6 +246,13 @@ spec:
                   synced.
                 format: int64
                 type: integer
+              pendingChanges:
+                description: |-
+                  pendingChanges lists the UniFi fields Manage mode would change. Set in
+                  Observe mode; empty when the object already matches the spec.
+                items:
+                  type: string
+                type: array
               secretHash:
                 description: |-
                   secretHash is a hash of secret-sourced values last written, used to detect rotations

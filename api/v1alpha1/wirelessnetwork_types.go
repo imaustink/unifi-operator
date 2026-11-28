@@ -5,7 +5,6 @@ import (
 )
 
 // WirelessNetworkSpec defines a WiFi network / SSID (Settings > WiFi).
-// +kubebuilder:validation:XValidation:rule="self.security == 'open' || has(self.passphraseSecretRef)",message="passphraseSecretRef is required unless security is open"
 // +kubebuilder:validation:XValidation:rule="!(has(self.networkRef) && has(self.networkName))",message="set at most one of networkRef and networkName"
 type WirelessNetworkSpec struct {
 	ManagedSpec `json:",inline"`
@@ -33,6 +32,8 @@ type WirelessNetworkSpec struct {
 	WPAMode string `json:"wpaMode,omitempty"`
 
 	// passphraseSecretRef selects the Secret key holding the WiFi password (8-63 characters).
+	// Required to create a wpapsk network. When adopting an existing one it may be
+	// omitted, and the passphrase set in UniFi is then left unmanaged.
 	// +optional
 	PassphraseSecretRef *SecretKeySelector `json:"passphraseSecretRef,omitempty"`
 
@@ -73,7 +74,9 @@ type WirelessNetworkSpec struct {
 // +kubebuilder:resource:shortName=wifi
 // +kubebuilder:printcolumn:name="SSID",type=string,JSONPath=`.spec.name`
 // +kubebuilder:printcolumn:name="Security",type=string,JSONPath=`.spec.security`
+// +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.mode`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // WirelessNetwork is a UniFi WiFi network (SSID).

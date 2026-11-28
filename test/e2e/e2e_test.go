@@ -424,6 +424,57 @@ spec:
 		}
 	})
 
+	t.Run("observe mode reports drift without writing", func(t *testing.T) {
+		if _, err := api.do(http.MethodPost, "portforward", map[string]any{
+			"name": "watched", "fwd": "10.0.0.7", "dst_port": "8080", "fwd_port": "8080", "proto": "tcp",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		apply(t, `
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: PortForward
+metadata: {name: watched}
+spec:
+  controllerRef: {name: home}
+  mode: Observe
+  protocol: tcp
+  wanPort: "8080"
+  forwardIP: 10.0.0.8
+`)
+		eventually(t, time.Minute, "drift to be reported", func() error {
+			r, _ := jsonpath("portforward", "watched", `{.status.conditions[?(@.type=="Ready")].reason}`)
+			p, _ := jsonpath("portforward", "watched", "{.status.pendingChanges}")
+			if r != "DriftDetected" || !strings.Contains(p, "fwd") {
+				return fmt.Errorf("reason=%q pending=%q", r, p)
+			}
+			return nil
+		})
+		pf, err := api.one("portforward", "watched")
+		if err != nil || pf["fwd"] != "10.0.0.7" {
+			t.Fatalf("observe mode must not write: %v %v", pf, err)
+		}
+		kubectl(t, "delete", "portforward", "watched", "--timeout=60s")
+		if _, err := api.one("portforward", "watched"); err != nil {
+			t.Fatalf("deleting an observed resource must leave the UniFi object: %v", err)
+		}
+	})
+
+	t.Run("unifi-export runs from the operator image", func(t *testing.T) {
+		out, err := tryRun("", "kubectl", "--context", kubeContext, "-n", namespace, "run", "unifi-export",
+			"--image="+operatorImage, "--image-pull-policy=IfNotPresent", "--restart=Never", "--rm", "-i", "--quiet",
+			"--env=UNIFI_API_KEY="+apiKey, "--command", "--",
+			"/unifi-export", "--url", "http://fake-unifi:8080", "--namespace", namespace)
+		if err != nil {
+			t.Fatalf("unifi-export: %v\n%s", err, out)
+		}
+		for _, want := range []string{"kind: PortForward", "name: legacy", "mode: Observe",
+			"deletionPolicy: Orphan", "kind: Network", "name: IoT"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("export output is missing %q:\n%s", want, out)
+			}
+		}
+	})
+
 	t.Run("deletion honours deletionPolicy", func(t *testing.T) {
 		kubectl(t, "delete", "portforward", "https", "legacy", "--timeout=60s")
 		if objs, err := api.byName("portforward", "https"); err != nil || len(objs) != 0 {

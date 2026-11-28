@@ -1,0 +1,87 @@
+package export
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"sigs.k8s.io/yaml"
+)
+
+// Summary is a short human-readable account of the export, one line per entry.
+func (r *Result) Summary() []string {
+	all := r.all()
+	pending := 0
+	for _, it := range all {
+		if len(it.Pending) > 0 {
+			pending++
+		}
+	}
+	lines := []string{fmt.Sprintf("networks: %d, WiFi networks: %d, port forwards: %d, skipped: %d, would change: %d",
+		len(r.Networks), len(r.WiFi), len(r.PortForwards), len(r.Skipped), pending)}
+	if len(r.Skipped) > 0 {
+		lines = append(lines, "skipped (not representable yet, left untouched):")
+		for _, s := range r.Skipped {
+			lines = append(lines, fmt.Sprintf("  %s %q: %s", s.Collection, s.Name, s.Reason))
+		}
+	}
+	if pending > 0 {
+		lines = append(lines, "would change in Manage mode (review before switching mode to Manage):")
+		for _, it := range all {
+			if len(it.Pending) > 0 {
+				lines = append(lines, fmt.Sprintf("  %s/%s: %s", it.Object.GetObjectKind().GroupVersionKind().Kind,
+					it.Object.GetName(), strings.Join(it.Pending, ", ")))
+			}
+		}
+	}
+	return lines
+}
+
+func (r *Result) all() []Item {
+	var all []Item
+	all = append(all, r.Networks...)
+	all = append(all, r.WiFi...)
+	return append(all, r.PortForwards...)
+}
+
+// YAML renders every exported resource as a multi-document stream. The summary
+// and each resource's round-trip result are YAML comments, so the output can
+// be applied or committed as is.
+func (r *Result) YAML(header []string) ([]byte, error) {
+	var buf bytes.Buffer
+	for _, l := range append(header, r.Summary()...) {
+		fmt.Fprintf(&buf, "# %s\n", l)
+	}
+	for _, it := range r.all() {
+		doc, err := clean(it)
+		if err != nil {
+			return nil, err
+		}
+		buf.WriteString("---\n")
+		state := "matches the spec"
+		if len(it.Pending) > 0 {
+			state = "Manage mode would change: " + strings.Join(it.Pending, ", ")
+		}
+		fmt.Fprintf(&buf, "# UniFi id %s: %s\n", it.ID, state)
+		buf.Write(doc)
+	}
+	return buf.Bytes(), nil
+}
+
+// clean drops status and empty metadata so the output reads like a hand-written manifest.
+func clean(it Item) ([]byte, error) {
+	raw, err := json.Marshal(it.Object)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	delete(m, "status")
+	if md, ok := m["metadata"].(map[string]any); ok {
+		delete(md, "creationTimestamp")
+	}
+	return yaml.Marshal(m)
+}

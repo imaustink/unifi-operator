@@ -16,6 +16,18 @@ const (
 	DeletionPolicyOrphan DeletionPolicy = "Orphan"
 )
 
+// ManagementMode decides whether the operator may change the UniFi object.
+// +kubebuilder:validation:Enum=Manage;Observe
+type ManagementMode string
+
+const (
+	// ModeManage creates, updates and (per deletionPolicy) deletes the UniFi object.
+	ModeManage ManagementMode = "Manage"
+	// ModeObserve binds to the existing UniFi object by name and reports what
+	// Manage would change in status.pendingChanges, without changing anything.
+	ModeObserve ManagementMode = "Observe"
+)
+
 // Condition types and reasons shared by all managed resources.
 const (
 	ConditionReady = "Ready"
@@ -27,6 +39,10 @@ const (
 	ReasonAmbiguous          = "AmbiguousMatch"
 	ReasonAPIError           = "APIError"
 	ReasonDeleting           = "Deleting"
+	// Observe mode reasons.
+	ReasonInSync        = "InSync"
+	ReasonDriftDetected = "DriftDetected"
+	ReasonNotFound      = "NotFound"
 )
 
 // LocalObjectReference references an object in the same namespace.
@@ -56,6 +72,14 @@ type ManagedSpec struct {
 	// +kubebuilder:default=Delete
 	// +optional
 	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
+
+	// mode Observe binds to the existing UniFi object (by name) and reports in
+	// status.pendingChanges what Manage would change, without writing anything
+	// and without deleting on removal. Use it to check an adopted object before
+	// handing it to the operator.
+	// +kubebuilder:default=Manage
+	// +optional
+	Mode ManagementMode `json:"mode,omitempty"`
 }
 
 // ManagedStatus is the observed state common to every synced resource.
@@ -80,6 +104,11 @@ type ManagedStatus struct {
 	// when the controller does not return secrets.
 	// +optional
 	SecretHash string `json:"secretHash,omitempty"`
+
+	// pendingChanges lists the UniFi fields Manage mode would change. Set in
+	// Observe mode; empty when the object already matches the spec.
+	// +optional
+	PendingChanges []string `json:"pendingChanges,omitempty"`
 
 	// conditions represent the current state of the resource.
 	// +listType=map

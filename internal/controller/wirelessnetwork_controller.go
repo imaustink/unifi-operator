@@ -80,16 +80,19 @@ func (WirelessNetworkKind) Desired(ctx context.Context, kube client.Client, uc *
 			return nil, invalidSpec("unknown wpaMode %q", mode)
 		}
 		if s.PassphraseSecretRef == nil {
-			return nil, invalidSpec("passphraseSecretRef is required for wpapsk")
+			// Adopting an existing network: leave its passphrase as set in UniFi.
+			d.CreateError = invalidSpec("passphraseSecretRef is required to create a wpapsk WiFi network " +
+				"(it may be omitted only to adopt an existing one, whose passphrase is then left unmanaged)")
+		} else {
+			pass, err := readSecret(ctx, kube, w.Namespace, *s.PassphraseSecretRef)
+			if err != nil {
+				return nil, dependencyNotReady("%s", err)
+			}
+			if n := len(pass); n < 8 || n > 63 {
+				return nil, invalidSpec("passphrase must be 8-63 characters, got %d", n)
+			}
+			d.Secrets["x_passphrase"] = pass
 		}
-		pass, err := readSecret(ctx, kube, w.Namespace, *s.PassphraseSecretRef)
-		if err != nil {
-			return nil, dependencyNotReady("%s", err)
-		}
-		if n := len(pass); n < 8 || n > 63 {
-			return nil, invalidSpec("passphrase must be 8-63 characters, got %d", n)
-		}
-		d.Secrets["x_passphrase"] = pass
 	default:
 		return nil, invalidSpec("unknown security %q", security)
 	}

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,7 +20,10 @@ import (
 	"github.com/imaustink/unifi-operator/internal/unifi/fake"
 )
 
-const ns = "network"
+const (
+	ns        = "network"
+	forwardIP = "192.168.1.50"
+)
 
 type env struct {
 	t    *testing.T
@@ -98,7 +102,7 @@ func portForward(name string) *unifiv1alpha1.PortForward {
 			ManagedSpec: unifiv1alpha1.ManagedSpec{ControllerRef: unifiv1alpha1.LocalObjectReference{Name: "home"}},
 			Protocol:    "tcp",
 			WANPort:     "443",
-			ForwardIP:   "192.168.1.50",
+			ForwardIP:   forwardIP,
 			ForwardPort: "8443",
 		},
 	}
@@ -141,7 +145,7 @@ func TestPortForwardLifecycle(t *testing.T) {
 	if len(objs) != 1 || objs[0]["_id"] != pf.Status.ID {
 		t.Fatalf("expected one port forward bound to status.id, got %v", objs)
 	}
-	want := map[string]any{"name": "https", "proto": "tcp", "dst_port": "443", "fwd": "192.168.1.50",
+	want := map[string]any{"name": "https", "proto": "tcp", "dst_port": "443", "fwd": forwardIP,
 		"fwd_port": "8443", "src": "any", "pfwd_interface": "wan", "enabled": true}
 	for k, v := range want {
 		if objs[0][k] != v {
@@ -166,7 +170,7 @@ func TestPortForwardLifecycle(t *testing.T) {
 	})
 	e.reconcile(r, "https")
 	got := e.api.Objects("portforward")[0]
-	if got["fwd"] != "192.168.1.50" || got["destination_ip"] != "any" {
+	if got["fwd"] != forwardIP || got["destination_ip"] != "any" {
 		t.Fatalf("drift not corrected or unmanaged field lost: %v", got)
 	}
 	if n := e.api.Count("PUT", "portforward"); n != 1 {
@@ -220,7 +224,7 @@ func TestPortForwardAdoptAndOrphan(t *testing.T) {
 		t.Fatal("adoption must not create")
 	}
 	obj := e.api.Objects("portforward")[0]
-	if obj["fwd"] != "192.168.1.50" || obj["custom"] != "keep" {
+	if obj["fwd"] != forwardIP || obj["custom"] != "keep" {
 		t.Fatalf("adopted object not converged: %v", obj)
 	}
 
@@ -443,5 +447,124 @@ func TestCredentialsLogin(t *testing.T) {
 	}
 	if n := e.api.Logins(); n != 2 {
 		t.Fatalf("expected a fresh login after rotation, got %d", n)
+	}
+}
+
+func writes(e *env, collection string) int {
+	return e.api.Count("POST", collection) + e.api.Count("PUT", collection) + e.api.Count("DELETE", collection)
+}
+
+func TestObserveMode(t *testing.T) {
+	pf := portForward("plex")
+	pf.Spec.Mode = unifiv1alpha1.ModeObserve
+	ghost := portForward("ghost")
+	ghost.Spec.Mode = unifiv1alpha1.ModeObserve
+	e := newEnv(t, pf, ghost)
+	id := e.api.Seed("portforward", map[string]any{"name": "plex", "fwd": "10.0.0.9", "dst_port": "443",
+		"fwd_port": "8443", "proto": "tcp", "src": "any", "pfwd_interface": "wan", "enabled": true})
+	r := NewPortForwardReconciler(e.kube)
+
+	// Drift is reported, nothing is written.
+	e.reconcile(r, "plex")
+	e.get(pf, "plex")
+	c := ready(t, &pf.Status)
+	if c.Reason != unifiv1alpha1.ReasonDriftDetected || pf.Status.ID != id || !pf.Status.Adopted {
+		t.Fatalf("expected drift on adopted object, got %s %q status=%+v", c.Reason, c.Message, pf.Status)
+	}
+	if len(pf.Status.PendingChanges) != 1 || pf.Status.PendingChanges[0] != "fwd" {
+		t.Fatalf("pendingChanges = %v, want [fwd]", pf.Status.PendingChanges)
+	}
+
+	// Missing objects are reported, not created.
+	e.reconcile(r, "ghost")
+	e.get(ghost, "ghost")
+	if c := ready(t, &ghost.Status); c.Reason != unifiv1alpha1.ReasonNotFound {
+		t.Fatalf("expected NotFound, got %s", c.Reason)
+	}
+	if n := writes(e, "portforward"); n != 0 {
+		t.Fatalf("Observe mode wrote to UniFi %d times", n)
+	}
+
+	// Once UniFi matches, it reports in sync.
+	e.api.Mutate("portforward", id, func(o map[string]any) { o["fwd"] = forwardIP })
+	e.reconcile(r, "plex")
+	e.get(pf, "plex")
+	if c := ready(t, &pf.Status); c.Reason != unifiv1alpha1.ReasonInSync || len(pf.Status.PendingChanges) != 0 {
+		t.Fatalf("expected InSync, got %s %v", c.Reason, pf.Status.PendingChanges)
+	}
+
+	// Deleting an observed resource never deletes the UniFi object, even with deletionPolicy Delete.
+	if err := e.kube.Delete(e.ctx, ghost); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcile(r, "ghost")
+	e.get(pf, "plex")
+	if err := e.kube.Delete(e.ctx, pf); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcile(r, "plex")
+	if n := writes(e, "portforward"); n != 0 || len(e.api.Objects("portforward")) != 1 {
+		t.Fatalf("deleting observed resources touched UniFi (writes=%d)", n)
+	}
+}
+
+func TestObserveThenManage(t *testing.T) {
+	pf := portForward("plex")
+	pf.Spec.Mode = unifiv1alpha1.ModeObserve
+	e := newEnv(t, pf)
+	id := e.api.Seed("portforward", map[string]any{"name": "plex", "fwd": "10.0.0.9", "dst_port": "443"})
+	r := NewPortForwardReconciler(e.kube)
+	e.reconcile(r, "plex")
+
+	e.get(pf, "plex")
+	pf.Spec.Mode = unifiv1alpha1.ModeManage
+	if err := e.kube.Update(e.ctx, pf); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcile(r, "plex")
+	e.get(pf, "plex")
+	obj := e.api.Objects("portforward")[0]
+	if obj["_id"] != id || obj["fwd"] != forwardIP || len(pf.Status.PendingChanges) != 0 {
+		t.Fatalf("Manage did not converge the observed object: %v status=%+v", obj, pf.Status)
+	}
+	if c := ready(t, &pf.Status); c.Reason != unifiv1alpha1.ReasonSynced {
+		t.Fatalf("expected Synced, got %s", c.Reason)
+	}
+}
+
+func TestWiFiAdoptWithoutPassphrase(t *testing.T) {
+	adopt := &unifiv1alpha1.WirelessNetwork{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "home"},
+		Spec: unifiv1alpha1.WirelessNetworkSpec{
+			ManagedSpec: unifiv1alpha1.ManagedSpec{ControllerRef: unifiv1alpha1.LocalObjectReference{Name: "home"}},
+			Name:        "Home",
+			Hidden:      true,
+		},
+	}
+	create := adopt.DeepCopy()
+	create.Name, create.Spec.Name = "new", "Brand New"
+	e := newEnv(t, adopt, create)
+	e.api.Seed("wlanconf", map[string]any{"name": "Home", "security": "wpapsk", "x_passphrase": "keep-this-one",
+		"networkconf_id": "net-default", "ap_group_ids": []any{"apgroup-default"}})
+	r := NewWirelessNetworkReconciler(e.kube)
+
+	e.reconcile(r, "home")
+	e.get(adopt, "home")
+	if c := ready(t, &adopt.Status); c.Status != metav1.ConditionTrue {
+		t.Fatalf("adopt failed: %s", c.Message)
+	}
+	w := e.api.Objects("wlanconf")[0]
+	if w["x_passphrase"] != "keep-this-one" || w["hide_ssid"] != true {
+		t.Fatalf("passphrase must be untouched while owned fields converge: %v", w)
+	}
+
+	e.reconcile(r, "new")
+	e.get(create, "new")
+	if c := ready(t, &create.Status); c.Reason != unifiv1alpha1.ReasonInvalidSpec ||
+		!strings.Contains(c.Message, "required to create") {
+		t.Fatalf("expected InvalidSpec for creating without a passphrase, got %s: %s", c.Reason, c.Message)
+	}
+	if e.api.Count("POST", "wlanconf") != 0 {
+		t.Fatal("must not create a WLAN without a passphrase")
 	}
 }

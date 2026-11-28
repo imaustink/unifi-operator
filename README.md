@@ -58,6 +58,44 @@ a CRD field and a resource in the same app uses it, that app can't sync until
 the CRD is applied by hand. In separate apps, the chart's app updates the CRDs
 on its own and the resources' app recovers on its next comparison.
 
+## Bringing an existing network under GitOps
+
+Nothing has to be recreated. Export what's there, check it in Observe mode,
+then hand it over.
+
+1. **Export.** `unifi-export` ships in the operator image. It only reads, and
+   uses the same Secret as the operator:
+
+   ```sh
+   kubectl -n unifi run unifi-export --rm -i --quiet --restart=Never \
+     --image=ghcr.io/imaustink/unifi-operator:<version> \
+     --overrides='{"spec":{"containers":[{"name":"unifi-export","image":"ghcr.io/imaustink/unifi-operator:<version>",
+       "command":["/unifi-export","--url","https://192.168.1.1","--insecure","--namespace","unifi"],
+       "env":[{"name":"UNIFI_USERNAME","valueFrom":{"secretKeyRef":{"name":"unifi-login","key":"username"}}},
+              {"name":"UNIFI_PASSWORD","valueFrom":{"secretKeyRef":{"name":"unifi-login","key":"password"}}}]}]}}' \
+     > unifi.yaml
+   ```
+
+   Every resource keeps its exact UniFi name (so it is **adopted**, not
+   duplicated) and gets `mode: Observe` and `deletionPolicy: Orphan`. WiFi
+   passphrases are not exported; they stay unmanaged until you add a
+   `passphraseSecretRef`. Objects the CRDs can't represent yet (WAN and VPN
+   networks, WPA-Enterprise WiFi, ...) are listed as skipped and left alone.
+   The tool runs each resource back through the operator's own logic and
+   lists, per resource, any field Manage mode would change.
+
+2. **Observe.** Apply or commit the file. In Observe mode the operator binds to
+   each object and reports, without writing anything:
+
+   ```sh
+   kubectl -n unifi get unet,wifi,pfwd     # READY True / REASON InSync = nothing would change
+   kubectl -n unifi get pfwd plex -o jsonpath='{.status.pendingChanges}'
+   ```
+
+3. **Manage.** For each resource that is `InSync`, change `mode: Observe` to
+   `mode: Manage` (or delete the line). From then on drift is reverted.
+   Switch `deletionPolicy` to `Delete` once you trust the setup.
+
 ## How it behaves
 
 - **Owned fields only.** Each kind sets a specific set of UniFi fields. Every other field

@@ -47,6 +47,9 @@ type Desired struct {
 	// CreateOnly fields are set on creation only (sensible defaults the user may
 	// change in the UI without the operator fighting them).
 	CreateOnly unifi.Object
+	// CreateError, when set, means the spec can adopt an existing object but
+	// cannot create a new one (e.g. a WiFi network without a passphrase).
+	CreateError error
 }
 
 // Dependency is another object a resource reads; changes to it re-trigger reconciliation.
@@ -113,27 +116,8 @@ func (r *ManagedReconciler[T]) Reconcile(ctx context.Context, req ctrl.Request) 
 	spec, status := obj.GetManagedSpec(), obj.GetManagedStatus()
 	conn, connErr := r.connect(ctx, obj.GetNamespace(), spec.ControllerRef.Name)
 
-	// --- deletion ---
 	if !obj.GetDeletionTimestamp().IsZero() {
-		if !controllerutil.ContainsFinalizer(obj, Finalizer) {
-			return ctrl.Result{}, nil
-		}
-		if spec.DeletionPolicy != unifiv1alpha1.DeletionPolicyOrphan && status.ID != "" {
-			if connErr != nil {
-				var gone *controllerGoneError
-				if !errors.As(connErr, &gone) {
-					return r.fail(ctx, obj, unifiv1alpha1.ReasonControllerNotReady, connErr, retryLong)
-				}
-				// The UnifiController itself was deleted: nothing we can reach, don't block forever.
-				log.Info("UnifiController is gone, orphaning UniFi object", "id", status.ID)
-			} else if err := conn.Client.Delete(ctx, r.Kind.Collection(), status.ID); err != nil {
-				return r.fail(ctx, obj, unifiv1alpha1.ReasonAPIError, err, retryShort)
-			} else {
-				log.Info("deleted UniFi object", "collection", r.Kind.Collection(), "id", status.ID)
-			}
-		}
-		controllerutil.RemoveFinalizer(obj, Finalizer)
-		return ctrl.Result{}, r.Update(ctx, obj)
+		return r.finalize(ctx, obj, conn, connErr)
 	}
 
 	if connErr != nil {
@@ -145,7 +129,6 @@ func (r *ManagedReconciler[T]) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	// --- desired state ---
 	desired, err := r.Kind.Desired(ctx, r.Client, conn.Client, obj)
 	if err != nil {
 		var se *SpecError
@@ -162,37 +145,24 @@ func (r *ManagedReconciler[T]) Reconcile(ctx context.Context, req ctrl.Request) 
 	secretHash := hashObject(desired.Secrets)
 	collection := r.Kind.Collection()
 
-	// --- observe ---
-	var current unifi.Object
-	if status.ID != "" {
-		current, err = conn.Client.Get(ctx, collection, status.ID)
-		switch {
-		case unifi.IsNotFound(err):
-			log.Info("UniFi object disappeared, will recreate", "id", status.ID)
-			status.ID, status.Adopted, status.SecretHash = "", false, ""
-			current = nil
-		case err != nil:
-			return r.fail(ctx, obj, unifiv1alpha1.ReasonAPIError, err, retryShort)
+	current, reason, err := r.locate(ctx, obj, conn, name)
+	if err != nil {
+		after := retryShort
+		if reason == unifiv1alpha1.ReasonAmbiguous {
+			after = retryLong
 		}
+		return r.fail(ctx, obj, reason, err, after)
 	}
-	if current == nil {
-		matches, err := conn.Client.FindByName(ctx, collection, name)
-		if err != nil {
-			return r.fail(ctx, obj, unifiv1alpha1.ReasonAPIError, err, retryShort)
-		}
-		if len(matches) > 1 {
-			return r.fail(ctx, obj, unifiv1alpha1.ReasonAmbiguous,
-				fmt.Errorf("%d %s objects are named %q; rename or delete the duplicates", len(matches), collection, name), retryLong)
-		}
-		if len(matches) == 1 {
-			current = matches[0]
-			status.ID, status.Adopted, status.SecretHash = current.ID(), true, ""
-			log.Info("adopted existing UniFi object", "collection", collection, "name", name, "id", status.ID)
-		}
+
+	if spec.Mode == unifiv1alpha1.ModeObserve {
+		return r.observe(ctx, obj, conn, current, desired, name)
 	}
 
 	// --- act ---
 	var action string
+	if current == nil && desired.CreateError != nil {
+		return r.fail(ctx, obj, unifiv1alpha1.ReasonInvalidSpec, desired.CreateError, 0)
+	}
 	if current == nil {
 		created, err := conn.Client.Create(ctx, collection, unifi.Merge(desired.CreateOnly, desired.Fields, desired.Secrets))
 		if err != nil {
@@ -212,12 +182,111 @@ func (r *ManagedReconciler[T]) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	now := metav1.Now()
 	status.SecretHash = secretHash
+	status.PendingChanges = nil
 	status.ObservedGeneration = obj.GetGeneration()
 	status.LastSyncTime = &now
 	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 		Type: unifiv1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: unifiv1alpha1.ReasonSynced,
 		Message: fmt.Sprintf("%s %q is in sync (id %s)", collection, name, status.ID), ObservedGeneration: obj.GetGeneration(),
 	})
+	if err := r.Status().Update(ctx, obj); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: conn.SyncInterval}, nil
+}
+
+// finalize handles a resource being deleted: deletes the UniFi object unless
+// it is orphaned or only observed, then releases the finalizer.
+func (r *ManagedReconciler[T]) finalize(ctx context.Context, obj T, conn *Connection, connErr error) (ctrl.Result, error) {
+	log := logf.FromContext(ctx)
+	if !controllerutil.ContainsFinalizer(obj, Finalizer) {
+		return ctrl.Result{}, nil
+	}
+	spec, status := obj.GetManagedSpec(), obj.GetManagedStatus()
+	if spec.DeletionPolicy != unifiv1alpha1.DeletionPolicyOrphan && spec.Mode != unifiv1alpha1.ModeObserve &&
+		status.ID != "" {
+		if connErr != nil {
+			var gone *controllerGoneError
+			if !errors.As(connErr, &gone) {
+				return r.fail(ctx, obj, unifiv1alpha1.ReasonControllerNotReady, connErr, retryLong)
+			}
+			// The UnifiController itself was deleted: nothing we can reach, don't block forever.
+			log.Info("UnifiController is gone, orphaning UniFi object", "id", status.ID)
+		} else if err := conn.Client.Delete(ctx, r.Kind.Collection(), status.ID); err != nil {
+			return r.fail(ctx, obj, unifiv1alpha1.ReasonAPIError, err, retryShort)
+		} else {
+			log.Info("deleted UniFi object", "collection", r.Kind.Collection(), "id", status.ID)
+		}
+	}
+	controllerutil.RemoveFinalizer(obj, Finalizer)
+	return ctrl.Result{}, r.Update(ctx, obj)
+}
+
+// locate finds the UniFi object this resource is bound to, or adopts one by
+// name. It returns nil when none exists. On error, reason is the condition reason.
+func (r *ManagedReconciler[T]) locate(ctx context.Context, obj T, conn *Connection, name string) (
+	unifi.Object, string, error) {
+	log := logf.FromContext(ctx)
+	status := obj.GetManagedStatus()
+	collection := r.Kind.Collection()
+	if status.ID != "" {
+		current, err := conn.Client.Get(ctx, collection, status.ID)
+		switch {
+		case err == nil:
+			return current, "", nil
+		case unifi.IsNotFound(err):
+			log.Info("UniFi object disappeared, will recreate", "id", status.ID)
+			status.ID, status.Adopted, status.SecretHash = "", false, ""
+		default:
+			return nil, unifiv1alpha1.ReasonAPIError, err
+		}
+	}
+	matches, err := conn.Client.FindByName(ctx, collection, name)
+	if err != nil {
+		return nil, unifiv1alpha1.ReasonAPIError, err
+	}
+	switch len(matches) {
+	case 0:
+		return nil, "", nil
+	case 1:
+		status.ID, status.Adopted, status.SecretHash = matches[0].ID(), true, ""
+		log.Info("adopted existing UniFi object", "collection", collection, "name", name, "id", status.ID)
+		return matches[0], "", nil
+	default:
+		return nil, unifiv1alpha1.ReasonAmbiguous,
+			fmt.Errorf("%d %s objects are named %q; rename or delete the duplicates", len(matches), collection, name)
+	}
+}
+
+// observe reports what Manage mode would do, without writing to UniFi.
+func (r *ManagedReconciler[T]) observe(ctx context.Context, obj T, conn *Connection, current unifi.Object,
+	desired *Desired, name string) (ctrl.Result, error) {
+	status := obj.GetManagedStatus()
+	collection := r.Kind.Collection()
+	cond := metav1.Condition{Type: unifiv1alpha1.ConditionReady, ObservedGeneration: obj.GetGeneration()}
+	if current == nil {
+		status.PendingChanges = []string{"(create)"}
+		cond.Status, cond.Reason = metav1.ConditionFalse, unifiv1alpha1.ReasonNotFound
+		cond.Message = fmt.Sprintf("no %s named %q on the controller; Manage mode would create it", collection, name)
+	} else {
+		// Secrets the API doesn't return can't be compared, so only report
+		// secret fields the controller actually exposes.
+		changed := drift(current, desired, "", "")
+		status.PendingChanges = changed
+		if len(changed) == 0 {
+			cond.Status, cond.Reason = metav1.ConditionTrue, unifiv1alpha1.ReasonInSync
+			cond.Message = fmt.Sprintf("observing %s %q (id %s): matches the spec; Manage mode would change nothing",
+				collection, name, status.ID)
+		} else {
+			cond.Status, cond.Reason = metav1.ConditionFalse, unifiv1alpha1.ReasonDriftDetected
+			cond.Message = fmt.Sprintf("observing %s %q (id %s): Manage mode would change %v",
+				collection, name, status.ID, changed)
+		}
+	}
+	now := metav1.Now()
+	status.LastSyncTime = &now
+	status.ObservedGeneration = obj.GetGeneration()
+	meta.SetStatusCondition(&status.Conditions, cond)
 	if err := r.Status().Update(ctx, obj); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -349,4 +418,10 @@ func readyStatus(o client.Object) metav1.ConditionStatus {
 		return c.Status
 	}
 	return ""
+}
+
+// PendingChanges returns the fields Manage mode would change on current to
+// reach desired (secret fields the API doesn't return are not compared).
+func PendingChanges(current unifi.Object, desired *Desired) []string {
+	return drift(current, desired, "", "")
 }

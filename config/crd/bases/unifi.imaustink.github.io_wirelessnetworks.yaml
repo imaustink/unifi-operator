@@ -23,8 +23,14 @@ spec:
     - jsonPath: .spec.security
       name: Security
       type: string
+    - jsonPath: .spec.mode
+      name: Mode
+      type: string
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
       type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
@@ -102,6 +108,17 @@ spec:
               hidden:
                 description: hidden stops broadcasting the SSID.
                 type: boolean
+              mode:
+                default: Manage
+                description: |-
+                  mode Observe binds to the existing UniFi object (by name) and reports in
+                  status.pendingChanges what Manage would change, without writing anything
+                  and without deleting on removal. Use it to check an adopted object before
+                  handing it to the operator.
+                enum:
+                - Manage
+                - Observe
+                type: string
               name:
                 description: name is the SSID. Defaults to metadata.name. Used to
                   adopt existing WiFi networks.
@@ -124,8 +141,10 @@ spec:
                 - name
                 type: object
               passphraseSecretRef:
-                description: passphraseSecretRef selects the Secret key holding the
-                  WiFi password (8-63 characters).
+                description: |-
+                  passphraseSecretRef selects the Secret key holding the WiFi password (8-63 characters).
+                  Required to create a wpapsk network. When adopting an existing one it may be
+                  omitted, and the passphrase set in UniFi is then left unmanaged.
                 properties:
                   key:
                     description: key within the Secret.
@@ -158,8 +177,6 @@ spec:
             - controllerRef
             type: object
             x-kubernetes-validations:
-            - message: passphraseSecretRef is required unless security is open
-              rule: self.security == 'open' || has(self.passphraseSecretRef)
             - message: set at most one of networkRef and networkName
               rule: '!(has(self.networkRef) && has(self.networkName))'
           status:
@@ -244,6 +261,13 @@ spec:
                   synced.
                 format: int64
                 type: integer
+              pendingChanges:
+                description: |-
+                  pendingChanges lists the UniFi fields Manage mode would change. Set in
+                  Observe mode; empty when the object already matches the spec.
+                items:
+                  type: string
+                type: array
               secretHash:
                 description: |-
                   secretHash is a hash of secret-sourced values last written, used to detect rotations
