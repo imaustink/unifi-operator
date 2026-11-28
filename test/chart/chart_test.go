@@ -55,7 +55,7 @@ func TestRender(t *testing.T) {
 		{
 			name: "defaults",
 			want: []string{"kind: Deployment", "--leader-elect",
-				"image: ghcr.io/imaustink/unifi-operator:0.4.0", "aggregate-to-edit"},
+				"image: ghcr.io/imaustink/unifi-operator:0.5.0", "aggregate-to-edit"},
 			notWant: []string{"kind: UnifiController", "kind: Service\n", "--metrics-bind-address"},
 		},
 		{
@@ -81,6 +81,21 @@ func TestRender(t *testing.T) {
 			args:    []string{"--set", "unifiController.enabled=true", "--set", "unifiController.existingSecret=mine"},
 			want:    []string{"kind: UnifiController", "credentialsSecretRef:", "name: mine"},
 			notWant: []string{"kind: Secret"},
+		},
+		{
+			name: "backups",
+			args: []string{"--set", "backup.enabled=true", "--set", "backup.existingSecret=unifi-login",
+				"--set", "backup.persistence.storageClass=longhorn", "--set", "backup.timeZone=America/Los_Angeles"},
+			want: []string{"kind: CronJob", "- /unifi-backup", "--insecure", "--keep=30", "name: unifi-login",
+				"kind: PersistentVolumeClaim", "storageClassName: longhorn", "helm.sh/resource-policy: keep",
+				"claimName: t-unifi-operator-backups", `timeZone: "America/Los_Angeles"`},
+		},
+		{
+			name: "backups on an existing claim",
+			args: []string{"--set", "backup.enabled=true", "--set", "backup.existingSecret=s",
+				"--set", "backup.persistence.existingClaim=mine"},
+			want:    []string{"claimName: mine"},
+			notWant: []string{"kind: PersistentVolumeClaim"},
 		},
 		{
 			name:    "no leader election",
@@ -115,6 +130,7 @@ func TestControllerWithoutSecretFails(t *testing.T) {
 			"--set", "unifiController.auth=apiKey"},
 		"must be credentials or apiKey": {"--set", "unifiController.enabled=true",
 			"--set", "unifiController.auth=token"},
+		"backup.enabled requires backup.existingSecret": {"--set", "backup.enabled=true"},
 	}
 	for want, args := range cases {
 		out, err := helmTemplate(t, args...)

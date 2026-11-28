@@ -111,6 +111,15 @@ spec:
               domainName:
                 description: domainName handed to DHCP clients.
                 type: string
+              fields:
+                description: |-
+                  fields sets raw UniFi fields on the object, using the API's own field
+                  names (e.g. {"mdns_enabled": true}). They are owned like the typed
+                  fields: drift is reverted. They may not repeat a field the typed spec
+                  already sets. unifi-export fills this with every setting the typed spec
+                  doesn't cover, so the resource describes the whole object.
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
               igmpSnooping:
                 description: igmpSnooping enables IGMP snooping.
                 type: boolean
@@ -146,6 +155,28 @@ spec:
                 - guest
                 - vlan-only
                 type: string
+              secretFields:
+                additionalProperties:
+                  description: SecretKeySelector selects a key of a Secret in the
+                    same namespace.
+                  properties:
+                    key:
+                      description: key within the Secret.
+                      minLength: 1
+                      type: string
+                    name:
+                      description: name of the Secret.
+                      minLength: 1
+                      type: string
+                  required:
+                  - key
+                  - name
+                  type: object
+                description: |-
+                  secretFields sets raw UniFi fields from Secrets (in the same namespace),
+                  e.g. {"x_password": {"name": "vpn-users", "key": "alice"}}. Use it for
+                  passwords and keys, which unifi-export never writes into fields.
+                type: object
               subnet:
                 description: subnet is the gateway address and prefix, e.g. 192.168.20.1/24.
                 pattern: ^[0-9.]+/[0-9]{1,2}$

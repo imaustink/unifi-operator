@@ -7,6 +7,9 @@ resources:
 - bases/unifi.imaustink.github.io_wirelessnetworks.yaml
 - bases/unifi.imaustink.github.io_networks.yaml
 - bases/unifi.imaustink.github.io_dhcpreservations.yaml
+- bases/unifi.imaustink.github.io_devices.yaml
+- bases/unifi.imaustink.github.io_sitesettings.yaml
+- bases/unifi.imaustink.github.io_unifiobjects.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

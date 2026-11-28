@@ -1,5 +1,6 @@
 // Command unifi-export reads an existing UniFi setup and prints unifi-operator
-// resources that adopt it: networks, WiFi networks and port forwards.
+// resources that adopt all of it: networks, WiFi, port forwards, DHCP
+// reservations, devices, site settings and every other REST collection.
 //
 // Credentials come from the environment, so it can run as a Job with the same
 // Secret the operator uses:
@@ -62,7 +63,7 @@ func main() {
 	}
 	out, err := res.YAML([]string{
 		fmt.Sprintf("Exported by unifi-export from %s (site %s) at %s.", *url, *site, time.Now().UTC().Format(time.RFC3339)),
-		fmt.Sprintf("mode: %s, deletionPolicy: %s. WiFi passphrases are not exported (left unmanaged).", *mode, *policy),
+		fmt.Sprintf("mode: %s, deletionPolicy: %s. Secrets (passwords, keys, tokens) are never exported.", *mode, *policy),
 	})
 	if err != nil {
 		fail(err.Error())

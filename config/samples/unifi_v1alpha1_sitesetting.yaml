@@ -1,0 +1,11 @@
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: SiteSetting
+metadata:
+  name: ntp
+spec:
+  controllerRef:
+    name: home
+  key: ntp
+  fields:
+    setting_preference: manual
+    ntp_server_1: time.cloudflare.com

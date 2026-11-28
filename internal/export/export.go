@@ -45,6 +45,9 @@ type Item struct {
 	Object  client.Object
 	ID      string
 	Pending []string
+	// Secrets are fields left out (and so unmanaged) because they hold secrets.
+	Secrets []string
+	live    unifi.Object
 }
 
 // Result is everything Export found.
@@ -53,6 +56,9 @@ type Result struct {
 	WiFi         []Item
 	PortForwards []Item
 	Reservations []Item
+	Devices      []Item
+	Settings     []Item
+	Objects      []Item
 	Skipped      []Skip
 }
 
@@ -61,6 +67,7 @@ var (
 	subnetRe    = regexp.MustCompile(`^[0-9.]+/[0-9]{1,2}$`)
 	ipRe        = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3}){3}$`)
 	macRe       = regexp.MustCompile(`^([0-9a-f]{2}:){5}[0-9a-f]{2}$`)
+	keyRe       = regexp.MustCompile(`^[a-z0-9_]+$`)
 	dnsRecordRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
 	nonDNS      = regexp.MustCompile(`[^a-z0-9]+`)
 )
@@ -113,8 +120,10 @@ func (o Options) meta(name string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{Name: name, Namespace: o.Namespace}
 }
 
-// Export reads networks, WiFi networks, port forwards and DHCP reservations
-// (clients with a fixed IP) from uc.
+// Export reads the site's whole configuration from uc: networks, WiFi
+// networks, port forwards, DHCP reservations, devices, site settings, and the
+// other REST collections (as UnifiObject). Objects a typed kind can't
+// represent fall back to UnifiObject, so nothing is left out.
 func Export(ctx context.Context, uc *unifi.Client, opts Options) (*Result, error) {
 	res := &Result{}
 	nets, err := uc.List(ctx, "networkconf")
@@ -139,14 +148,15 @@ func Export(ctx context.Context, uc *unifi.Client, opts Options) (*Result, error
 	sort.Slice(clients, func(i, j int) bool { return clientLabel(clients[i]) < clientLabel(clients[j]) })
 
 	netNames, netByID := names{}, map[string]string{} // UniFi id -> k8s name
+	objNames := names{}
 	for _, o := range nets {
-		n, reason := toNetwork(o, opts, netNames)
+		n, _ := toNetwork(o, opts, netNames)
 		if n == nil {
-			res.Skipped = append(res.Skipped, Skip{"networkconf", o.Name(), reason})
+			res.addObject("networkconf", o, opts, objNames)
 			continue
 		}
 		netByID[o.ID()] = n.Name
-		res.Networks = append(res.Networks, Item{Object: n, ID: o.ID()})
+		res.Networks = append(res.Networks, Item{Object: n, ID: o.ID(), live: o})
 	}
 	netNameByID := map[string]string{}
 	for _, o := range nets {
@@ -154,21 +164,21 @@ func Export(ctx context.Context, uc *unifi.Client, opts Options) (*Result, error
 	}
 	wifiNames := names{}
 	for _, o := range wlans {
-		w, reason := toWiFi(o, opts, wifiNames, netByID, netNameByID)
+		w, _ := toWiFi(o, opts, wifiNames, netByID, netNameByID)
 		if w == nil {
-			res.Skipped = append(res.Skipped, Skip{"wlanconf", o.Name(), reason})
+			res.addObject("wlanconf", o, opts, objNames)
 			continue
 		}
-		res.WiFi = append(res.WiFi, Item{Object: w, ID: o.ID()})
+		res.WiFi = append(res.WiFi, Item{Object: w, ID: o.ID(), live: o})
 	}
 	pfNames := names{}
 	for _, o := range pfwds {
-		p, reason := toPortForward(o, opts, pfNames)
+		p, _ := toPortForward(o, opts, pfNames)
 		if p == nil {
-			res.Skipped = append(res.Skipped, Skip{"portforward", o.Name(), reason})
+			res.addObject("portforward", o, opts, objNames)
 			continue
 		}
-		res.PortForwards = append(res.PortForwards, Item{Object: p, ID: o.ID()})
+		res.PortForwards = append(res.PortForwards, Item{Object: p, ID: o.ID(), live: o})
 	}
 
 	resvNames := names{}
@@ -181,10 +191,13 @@ func Export(ctx context.Context, uc *unifi.Client, opts Options) (*Result, error
 			res.Skipped = append(res.Skipped, Skip{"user", clientLabel(o), reason})
 			continue
 		}
-		res.Reservations = append(res.Reservations, Item{Object: d, ID: o.ID()})
+		res.Reservations = append(res.Reservations, Item{Object: d, ID: o.ID(), live: o})
+	}
+	if err := res.exportRest(ctx, uc, opts, objNames); err != nil {
+		return nil, err
 	}
 
-	if err := roundTrip(ctx, uc, res, nets, wlans, pfwds, clients); err != nil {
+	if err := roundTrip(ctx, uc, res); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -372,8 +385,10 @@ func toReservation(o unifi.Object, opts Options, used names) (*unifiv1alpha1.DHC
 }
 
 // roundTrip runs every exported resource through the operator's Desired()
-// against the live object and records what Manage mode would change.
-func roundTrip(ctx context.Context, uc *unifi.Client, res *Result, nets, wlans, pfwds, clients []unifi.Object) error {
+// against the live object. Typed resources first get spec.fields filled with
+// every field their typed spec doesn't own, so each resource describes its
+// whole object; then it records what Manage mode would change.
+func roundTrip(ctx context.Context, uc *unifi.Client, res *Result) error {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = unifiv1alpha1.AddToScheme(scheme)
@@ -384,39 +399,70 @@ func roundTrip(ctx context.Context, uc *unifi.Client, res *Result, nets, wlans, 
 		b = b.WithObjects(n)
 	}
 	kube := b.Build()
-	byID := func(l []unifi.Object) map[string]unifi.Object {
-		m := map[string]unifi.Object{}
-		for _, o := range l {
-			m[o.ID()] = o
-		}
-		return m
-	}
-	check := func(items []Item, live map[string]unifi.Object, desired func(client.Object) (*controller.Desired, error)) error {
+	check := func(items []Item, extra func(live unifi.Object, d *controller.Desired) unifi.Object, report bool,
+		desired func(client.Object) (*controller.Desired, error)) error {
 		for i := range items {
-			d, err := desired(items[i].Object)
+			it := &items[i]
+			d, err := desired(it.Object)
 			if err != nil {
-				return fmt.Errorf("%s: %w", items[i].Object.GetName(), err)
+				return fmt.Errorf("%s: %w", it.Object.GetName(), err)
 			}
-			items[i].Pending = controller.PendingChanges(live[items[i].ID], d)
+			if extra != nil {
+				if _, secrets := portable(it.live); report && len(it.Secrets) == 0 {
+					it.Secrets = ownedless(secrets, d)
+				}
+				if f := extra(it.live, d); len(f) > 0 {
+					if err := setFields(it.Object.(unifiv1alpha1.Managed), f); err != nil {
+						return err
+					}
+					if d, err = desired(it.Object); err != nil {
+						return fmt.Errorf("%s: %w", it.Object.GetName(), err)
+					}
+				}
+			}
+			it.Pending = controller.PendingChanges(it.live, d)
 		}
 		return nil
 	}
-	if err := check(res.Networks, byID(nets), func(o client.Object) (*controller.Desired, error) {
-		return controller.NetworkKind{}.Desired(ctx, kube, uc, o.(*unifiv1alpha1.Network))
-	}); err != nil {
-		return err
+	type kindDesired func(client.Object) (*controller.Desired, error)
+	via := func(k any) kindDesired {
+		return func(o client.Object) (*controller.Desired, error) {
+			switch kind := k.(type) {
+			case controller.NetworkKind:
+				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.Network](kind), o.(*unifiv1alpha1.Network))
+			case controller.WirelessNetworkKind:
+				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.WirelessNetwork](kind), o.(*unifiv1alpha1.WirelessNetwork))
+			case controller.PortForwardKind:
+				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.PortForward](kind), o.(*unifiv1alpha1.PortForward))
+			case controller.DHCPReservationKind:
+				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.DHCPReservation](kind), o.(*unifiv1alpha1.DHCPReservation))
+			case controller.DeviceKind:
+				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.Device](kind), o.(*unifiv1alpha1.Device))
+			case controller.SiteSettingKind:
+				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.SiteSetting](kind), o.(*unifiv1alpha1.SiteSetting))
+			default:
+				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.UnifiObject](controller.UnifiObjectKind{}), o.(*unifiv1alpha1.UnifiObject))
+			}
+		}
 	}
-	if err := check(res.WiFi, byID(wlans), func(o client.Object) (*controller.Desired, error) {
-		return controller.WirelessNetworkKind{}.Desired(ctx, kube, uc, o.(*unifiv1alpha1.WirelessNetwork))
-	}); err != nil {
-		return err
+	for _, step := range []struct {
+		items []Item
+		extra func(unifi.Object, *controller.Desired) unifi.Object
+		kind  any
+	}{
+		{res.Networks, unowned, controller.NetworkKind{}},
+		{res.WiFi, unowned, controller.WirelessNetworkKind{}},
+		{res.PortForwards, unowned, controller.PortForwardKind{}},
+		{res.Reservations, nil, controller.DHCPReservationKind{}}, // client records are mostly volatile
+		{res.Devices, deviceConfig, controller.DeviceKind{}},
+		{res.Settings, nil, controller.SiteSettingKind{}},
+		{res.Objects, nil, controller.UnifiObjectKind{}},
+	} {
+		// Devices export an allowlist of config fields, none of them secrets.
+		_, isDevice := step.kind.(controller.DeviceKind)
+		if err := check(step.items, step.extra, !isDevice, via(step.kind)); err != nil {
+			return err
+		}
 	}
-	if err := check(res.PortForwards, byID(pfwds), func(o client.Object) (*controller.Desired, error) {
-		return controller.PortForwardKind{}.Desired(ctx, kube, uc, o.(*unifiv1alpha1.PortForward))
-	}); err != nil {
-		return err
-	}
-	return check(res.Reservations, byID(clients), func(o client.Object) (*controller.Desired, error) {
-		return controller.DHCPReservationKind{}.Desired(ctx, kube, uc, o.(*unifiv1alpha1.DHCPReservation))
-	})
+	return nil
 }

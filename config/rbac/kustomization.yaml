@@ -22,6 +22,15 @@ resources:
 # default, aiding admins in cluster management. Those roles are
 # not used by the unifi-operator itself. You can comment the following lines
 # if you do not want those helpers be installed with your Project.
+- unifiobject_admin_role.yaml
+- unifiobject_editor_role.yaml
+- unifiobject_viewer_role.yaml
+- sitesetting_admin_role.yaml
+- sitesetting_editor_role.yaml
+- sitesetting_viewer_role.yaml
+- device_admin_role.yaml
+- device_editor_role.yaml
+- device_viewer_role.yaml
 - dhcpreservation_admin_role.yaml
 - dhcpreservation_editor_role.yaml
 - dhcpreservation_viewer_role.yaml

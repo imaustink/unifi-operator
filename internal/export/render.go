@@ -19,13 +19,26 @@ func (r *Result) Summary() []string {
 		}
 	}
 	lines := []string{fmt.Sprintf(
-		"networks: %d, WiFi networks: %d, port forwards: %d, DHCP reservations: %d, skipped: %d, would change: %d",
-		len(r.Networks), len(r.WiFi), len(r.PortForwards), len(r.Reservations), len(r.Skipped), pending)}
+		"networks: %d, WiFi networks: %d, port forwards: %d, DHCP reservations: %d, devices: %d, settings: %d, "+
+			"other objects: %d, skipped: %d, would change: %d",
+		len(r.Networks), len(r.WiFi), len(r.PortForwards), len(r.Reservations), len(r.Devices), len(r.Settings),
+		len(r.Objects), len(r.Skipped), pending)}
 	if len(r.Skipped) > 0 {
-		lines = append(lines, "skipped (not representable yet, left untouched):")
+		lines = append(lines, "skipped (left untouched):")
 		for _, s := range r.Skipped {
 			lines = append(lines, fmt.Sprintf("  %s %q: %s", s.Collection, s.Name, s.Reason))
 		}
+	}
+	var secretLines []string
+	for _, it := range all {
+		if len(it.Secrets) > 0 {
+			secretLines = append(secretLines, fmt.Sprintf("  %s/%s: %s", it.Object.GetObjectKind().GroupVersionKind().Kind,
+				it.Object.GetName(), strings.Join(it.Secrets, ", ")))
+		}
+	}
+	if len(secretLines) > 0 {
+		lines = append(lines, "fields holding secrets, left out and unmanaged (use secretFields to manage top-level ones):")
+		lines = append(lines, secretLines...)
 	}
 	if pending > 0 {
 		lines = append(lines, "would change in Manage mode (review before switching mode to Manage):")
@@ -44,7 +57,10 @@ func (r *Result) all() []Item {
 	all = append(all, r.Networks...)
 	all = append(all, r.WiFi...)
 	all = append(all, r.PortForwards...)
-	return append(all, r.Reservations...)
+	all = append(all, r.Reservations...)
+	all = append(all, r.Devices...)
+	all = append(all, r.Settings...)
+	return append(all, r.Objects...)
 }
 
 // YAML renders every exported resource as a multi-document stream. The summary

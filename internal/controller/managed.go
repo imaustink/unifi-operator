@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"time"
 
@@ -50,6 +51,8 @@ type Desired struct {
 	// CreateError, when set, means the spec can adopt an existing object but
 	// cannot create a new one (e.g. a WiFi network without a passphrase).
 	CreateError error
+	// ListKeys marks list fields merged element by element (see unifi.ListKeys).
+	ListKeys unifi.ListKeys
 }
 
 // Dependency is another object a resource reads; changes to it re-trigger reconciliation.
@@ -80,17 +83,26 @@ type Identifier interface {
 	Identity(d *Desired) (field, value string)
 }
 
-// Creator is implemented by kinds whose objects are not created with
-// POST rest/<collection>.
-type Creator interface {
-	Create(ctx context.Context, uc *unifi.Client, obj unifi.Object) (unifi.Object, error)
+// Storer is implemented by kinds whose objects don't live in the plain REST
+// collection rest/<Collection()> (client records, devices, site settings, and
+// UnifiObject's per-resource collection).
+type Storer[T unifiv1alpha1.Managed] interface {
+	Store(uc *unifi.Client, obj T) unifi.Store
 }
 
 // Releaser is implemented by kinds whose UniFi objects must outlive the
 // resource: on deletion, Release's fields are written to the object instead
-// of deleting it.
+// of deleting it (nothing is written when Release returns no fields).
 type Releaser[T unifiv1alpha1.Managed] interface {
 	Release(obj T) unifi.Object
+}
+
+// store returns where obj's UniFi object lives.
+func (r *ManagedReconciler[T]) store(uc *unifi.Client, obj T) unifi.Store {
+	if s, ok := any(r.Kind).(Storer[T]); ok {
+		return s.Store(uc, obj)
+	}
+	return uc.REST(r.Kind.Collection())
 }
 
 // identity returns the field and value that bind a resource to its UniFi object.
@@ -156,7 +168,7 @@ func (r *ManagedReconciler[T]) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	desired, err := r.Kind.Desired(ctx, r.Client, conn.Client, obj)
+	desired, err := DesiredFor(ctx, r.Client, conn.Client, r.Kind, obj)
 	if err != nil {
 		var se *SpecError
 		if errors.As(err, &se) {
@@ -170,9 +182,10 @@ func (r *ManagedReconciler[T]) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	field, name := r.identity(desired)
 	secretHash := hashObject(desired.Secrets)
-	collection := r.Kind.Collection()
+	store := r.store(conn.Client, obj)
+	collection := store.Name()
 
-	current, reason, err := r.locate(ctx, obj, conn, field, name)
+	current, reason, err := r.locate(ctx, obj, store, field, name)
 	if err != nil {
 		after := retryShort
 		if reason == unifiv1alpha1.ReasonAmbiguous {
@@ -182,7 +195,7 @@ func (r *ManagedReconciler[T]) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	if spec.Mode == unifiv1alpha1.ModeObserve {
-		return r.observe(ctx, obj, conn, current, desired, name)
+		return r.observe(ctx, obj, conn, collection, current, desired, name)
 	}
 
 	// --- act ---
@@ -191,20 +204,23 @@ func (r *ManagedReconciler[T]) Reconcile(ctx context.Context, req ctrl.Request) 
 		return r.fail(ctx, obj, unifiv1alpha1.ReasonInvalidSpec, desired.CreateError, 0)
 	}
 	if current == nil {
-		create := conn.Client.Create
-		if c, ok := any(r.Kind).(Creator); ok {
-			create = func(ctx context.Context, _ string, o unifi.Object) (unifi.Object, error) {
-				return c.Create(ctx, conn.Client, o)
-			}
+		created, err := store.Create(ctx, unifi.Merge(desired.CreateOnly, desired.Fields, desired.Secrets))
+		if errors.Is(err, unifi.ErrUnsupported) {
+			return r.fail(ctx, obj, unifiv1alpha1.ReasonNotFound,
+				fmt.Errorf("no %s matching %q on the controller, and it can't be created from Kubernetes", collection, name), retryLong)
 		}
-		created, err := create(ctx, collection, unifi.Merge(desired.CreateOnly, desired.Fields, desired.Secrets))
 		if err != nil {
 			return r.fail(ctx, obj, unifiv1alpha1.ReasonAPIError, err, retryShort)
 		}
 		status.ID, status.Adopted = created.ID(), false
 		action = "created"
 	} else if changed := drift(current, desired, secretHash, status.SecretHash); len(changed) > 0 {
-		if _, err := conn.Client.Update(ctx, collection, status.ID, unifi.Merge(current, desired.Fields, desired.Secrets)); err != nil {
+		full := unifi.MergeKeyed(current, desired.ListKeys, desired.Fields, desired.Secrets)
+		patch := unifi.Object{}
+		for _, k := range changed {
+			patch[k] = full[k]
+		}
+		if err := store.Update(ctx, status.ID, full, patch); err != nil {
 			return r.fail(ctx, obj, unifiv1alpha1.ReasonAPIError, err, retryShort)
 		}
 		action = fmt.Sprintf("updated %v", changed)
@@ -245,7 +261,7 @@ func (r *ManagedReconciler[T]) finalize(ctx context.Context, obj T, conn *Connec
 			}
 			// The UnifiController itself was deleted: nothing we can reach, don't block forever.
 			log.Info("UnifiController is gone, orphaning UniFi object", "id", status.ID)
-		} else if err := r.remove(ctx, obj, conn); err != nil {
+		} else if err := r.remove(ctx, obj, r.store(conn.Client, obj)); err != nil {
 			return r.fail(ctx, obj, unifiv1alpha1.ReasonAPIError, err, retryShort)
 		}
 	}
@@ -254,24 +270,29 @@ func (r *ManagedReconciler[T]) finalize(ctx context.Context, obj T, conn *Connec
 }
 
 // remove deletes the UniFi object, or releases it for kinds that implement Releaser.
-func (r *ManagedReconciler[T]) remove(ctx context.Context, obj T, conn *Connection) error {
+func (r *ManagedReconciler[T]) remove(ctx context.Context, obj T, store unifi.Store) error {
 	log := logf.FromContext(ctx)
-	collection, id := r.Kind.Collection(), obj.GetManagedStatus().ID
+	collection, id := store.Name(), obj.GetManagedStatus().ID
 	rel, ok := any(r.Kind).(Releaser[T])
 	if !ok {
-		if err := conn.Client.Delete(ctx, collection, id); err != nil {
+		if err := store.Delete(ctx, id); err != nil && !unifi.IsNotFound(err) {
 			return err
 		}
 		log.Info("deleted UniFi object", "collection", collection, "id", id)
 		return nil
 	}
-	current, err := conn.Client.Get(ctx, collection, id)
+	release := rel.Release(obj)
+	if len(release) == 0 {
+		log.Info("released UniFi object", "collection", collection, "id", id)
+		return nil
+	}
+	current, err := store.Get(ctx, id)
 	if unifi.IsNotFound(err) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	if _, err := conn.Client.Update(ctx, collection, id, unifi.Merge(current, rel.Release(obj))); err != nil {
+	if err := store.Update(ctx, id, unifi.Merge(current, release), release); err != nil {
 		return err
 	}
 	log.Info("released UniFi object", "collection", collection, "id", id)
@@ -281,13 +302,13 @@ func (r *ManagedReconciler[T]) remove(ctx context.Context, obj T, conn *Connecti
 // locate finds the UniFi object this resource is bound to, or adopts one whose
 // field (normally "name") equals name. It returns nil when none exists. On
 // error, reason is the condition reason.
-func (r *ManagedReconciler[T]) locate(ctx context.Context, obj T, conn *Connection, field, name string) (
+func (r *ManagedReconciler[T]) locate(ctx context.Context, obj T, store unifi.Store, field, name string) (
 	unifi.Object, string, error) {
 	log := logf.FromContext(ctx)
 	status := obj.GetManagedStatus()
-	collection := r.Kind.Collection()
+	collection := store.Name()
 	if status.ID != "" {
-		current, err := conn.Client.Get(ctx, collection, status.ID)
+		current, err := store.Get(ctx, status.ID)
 		switch {
 		case err == nil:
 			return current, "", nil
@@ -298,7 +319,7 @@ func (r *ManagedReconciler[T]) locate(ctx context.Context, obj T, conn *Connecti
 			return nil, unifiv1alpha1.ReasonAPIError, err
 		}
 	}
-	matches, err := conn.Client.FindBy(ctx, collection, field, name)
+	matches, err := unifi.FindIn(ctx, store, field, name)
 	if err != nil {
 		return nil, unifiv1alpha1.ReasonAPIError, err
 	}
@@ -316,10 +337,9 @@ func (r *ManagedReconciler[T]) locate(ctx context.Context, obj T, conn *Connecti
 }
 
 // observe reports what Manage mode would do, without writing to UniFi.
-func (r *ManagedReconciler[T]) observe(ctx context.Context, obj T, conn *Connection, current unifi.Object,
-	desired *Desired, name string) (ctrl.Result, error) {
+func (r *ManagedReconciler[T]) observe(ctx context.Context, obj T, conn *Connection, collection string,
+	current unifi.Object, desired *Desired, name string) (ctrl.Result, error) {
 	status := obj.GetManagedStatus()
-	collection := r.Kind.Collection()
 	cond := metav1.Condition{Type: unifiv1alpha1.ConditionReady, ObservedGeneration: obj.GetGeneration()}
 	if current == nil {
 		status.PendingChanges = []string{"(create)"}
@@ -352,7 +372,7 @@ func (r *ManagedReconciler[T]) observe(ctx context.Context, obj T, conn *Connect
 
 // drift lists owned fields that differ from the controller's copy.
 func drift(current unifi.Object, d *Desired, secretHash, lastSecretHash string) []string {
-	changed := unifi.Diff(current, d.Fields)
+	changed := unifi.DiffKeyed(current, d.Fields, d.ListKeys)
 	hashSecrets := false
 	for k, v := range d.Secrets {
 		if cv, ok := current[k]; ok {
@@ -404,7 +424,9 @@ func (r *ManagedReconciler[T]) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&unifiv1alpha1.UnifiController{},
 			handler.EnqueueRequestsFromMapFunc(r.dependents("UnifiController")),
 			builder.WithPredicates(dependencyChanged()))
-	for kind, proto := range r.Kind.Watches() {
+	watches := map[string]client.Object{"Secret": &corev1.Secret{}} // secretFields
+	maps.Copy(watches, r.Kind.Watches())
+	for kind, proto := range watches {
 		b = b.Watches(proto, handler.EnqueueRequestsFromMapFunc(r.dependents(kind)), builder.WithPredicates(dependencyChanged()))
 	}
 	return b.Complete(r)
@@ -429,6 +451,9 @@ func (r *ManagedReconciler[T]) dependents(kind string) handler.MapFunc {
 				continue
 			}
 			deps := append(r.Kind.Dependencies(obj), Dependency{Kind: "UnifiController", Name: obj.GetManagedSpec().ControllerRef.Name})
+			for _, ref := range obj.GetManagedSpec().SecretFields {
+				deps = append(deps, Dependency{Kind: "Secret", Name: ref.Name})
+			}
 			for _, d := range deps {
 				if d.Kind == kind && d.Name == dep.GetName() {
 					reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: obj.GetName()}})
@@ -481,4 +506,51 @@ func readyStatus(o client.Object) metav1.ConditionStatus {
 // reach desired (secret fields the API doesn't return are not compared).
 func PendingChanges(current unifi.Object, desired *Desired) []string {
 	return drift(current, desired, "", "")
+}
+
+// DesiredFor computes the desired object of a resource: the kind's typed
+// fields plus the common spec.fields and spec.secretFields.
+func DesiredFor[T unifiv1alpha1.Managed](ctx context.Context, kube client.Client, uc *unifi.Client, kind Kind[T], obj T) (*Desired, error) {
+	d, err := kind.Desired(ctx, kube, uc, obj)
+	if err != nil {
+		return nil, err
+	}
+	if d.Fields == nil {
+		d.Fields = unifi.Object{}
+	}
+	if d.Secrets == nil {
+		d.Secrets = unifi.Object{}
+	}
+	spec := obj.GetManagedSpec()
+	owned := func(k string) bool {
+		_, f := d.Fields[k]
+		_, s := d.Secrets[k]
+		return f || s
+	}
+	if spec.Fields != nil && len(spec.Fields.Raw) > 0 {
+		var extra map[string]any
+		if err := json.Unmarshal(spec.Fields.Raw, &extra); err != nil {
+			return nil, invalidSpec("spec.fields must be an object: %v", err)
+		}
+		for k, v := range extra {
+			switch {
+			case k == "_id" || k == "site_id":
+				return nil, invalidSpec("spec.fields may not set %s", k)
+			case owned(k):
+				return nil, invalidSpec("spec.fields.%s is already set by the typed spec", k)
+			}
+			d.Fields[k] = v
+		}
+	}
+	for k, ref := range spec.SecretFields {
+		if owned(k) {
+			return nil, invalidSpec("spec.secretFields.%s is already set by the spec", k)
+		}
+		v, err := readSecret(ctx, kube, obj.GetNamespace(), ref)
+		if err != nil {
+			return nil, dependencyNotReady("%s", err)
+		}
+		d.Secrets[k] = v
+	}
+	return d, nil
 }

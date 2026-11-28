@@ -1,0 +1,106 @@
+{{- with .Values.backup }}
+{{- if .enabled }}
+{{- if not .existingSecret }}
+{{- fail "backup.enabled requires backup.existingSecret (a Secret with the admin's username and password)" }}
+{{- end }}
+{{- $fullname := include "unifi-operator.fullname" $ }}
+{{- $claim := default (printf "%s-backups" $fullname) .persistence.existingClaim }}
+{{- if not .persistence.existingClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $claim }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "unifi-operator.labels" $ | nindent 4 }}
+  annotations:
+    # Backups outlive the release.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .persistence.size }}
+---
+{{- end }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $fullname }}-backup
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "unifi-operator.labels" $ | nindent 4 }}
+spec:
+  schedule: {{ .schedule | quote }}
+  {{- with .timeZone }}
+  timeZone: {{ . | quote }}
+  {{- end }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            {{- include "unifi-operator.selectorLabels" $ | nindent 12 }}
+            app.kubernetes.io/component: backup
+        spec:
+          restartPolicy: OnFailure
+          automountServiceAccountToken: false
+          {{- with $.Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              image: {{ include "unifi-operator.image" $ }}
+              imagePullPolicy: {{ $.Values.image.pullPolicy }}
+              command:
+                - /unifi-backup
+                - --url={{ .url }}
+                - --site={{ .site }}
+                - --api-style={{ .apiStyle }}
+                {{- if .insecureSkipVerify }}
+                - --insecure
+                {{- end }}
+                - --dir=/backups
+                - --keep={{ .keep }}
+              env:
+                - name: UNIFI_USERNAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .existingSecret }}
+                      key: {{ .usernameKey }}
+                - name: UNIFI_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .existingSecret }}
+                      key: {{ .passwordKey }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                {{- toYaml .resources | nindent 16 }}
+              volumeMounts:
+                - name: backups
+                  mountPath: /backups
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: {{ $claim }}
+{{- end }}
+{{- end }}

@@ -5,4 +5,7 @@ resources:
 - unifi_v1alpha1_wirelessnetwork.yaml
 - unifi_v1alpha1_network.yaml
 - unifi_v1alpha1_dhcpreservation.yaml
+- unifi_v1alpha1_device.yaml
+- unifi_v1alpha1_sitesetting.yaml
+- unifi_v1alpha1_unifiobject.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

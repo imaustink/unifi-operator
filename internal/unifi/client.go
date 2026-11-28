@@ -258,6 +258,10 @@ func (c *Client) doOnce(ctx context.Context, method, path string, body any, out 
 		}
 		return apiErr
 	}
+	if b, ok := out.(*[]byte); ok {
+		*b = raw
+		return nil
+	}
 	if out == nil || len(raw) == 0 {
 		return nil
 	}
@@ -357,18 +361,7 @@ func (c *Client) FindByName(ctx context.Context, collection, name string) ([]Obj
 // FindBy returns the objects in a collection whose string field equals value.
 // MAC addresses are compared case-insensitively.
 func (c *Client) FindBy(ctx context.Context, collection, field, value string) ([]Object, error) {
-	all, err := c.List(ctx, collection)
-	if err != nil {
-		return nil, err
-	}
-	var out []Object
-	for _, o := range all {
-		v, _ := o[field].(string)
-		if v == value || (field == "mac" && strings.EqualFold(v, value)) {
-			out = append(out, o)
-		}
-	}
-	return out, nil
+	return FindIn(ctx, c.REST(collection), field, value)
 }
 
 // CreateClientRecord creates a client record (collection "user"). UniFi does

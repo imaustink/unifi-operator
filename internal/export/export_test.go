@@ -72,6 +72,18 @@ func realistic(s *fake.Server) {
 	s.Seed("user", map[string]any{"_id": "c-phone", "mac": "11:22:33:44:55:66", "name": "Phone", "use_fixedip": false})
 	s.Seed("user", map[string]any{"_id": "c-bad", "mac": "11:22:33:44:55:77", "name": "Bad", "use_fixedip": true,
 		"fixed_ip": ""})
+	// A device (mostly state), settings with secrets, and generic objects.
+	s.Seed("device", map[string]any{"_id": "d-ap", "mac": "AA:BB:CC:00:00:01", "name": "Office AP", "model": "UAL6",
+		"led_override": "off", "uptime": float64(123), "snmp_location": "office", "x_authkey": "devkey",
+		"radio_table": []any{map[string]any{"radio": "ng", "channel": float64(1), "ht": float64(20), "tx_power_mode": "auto",
+			"min_rssi_enabled": true, "min_rssi": float64(-75), "nss": float64(2)}},
+		"port_overrides": []any{map[string]any{"port_idx": float64(8), "tagged_vlan_mgmt": "block_all"}}})
+	s.Seed("setting", map[string]any{"_id": "s-ntp", "key": "ntp", "ntp_server_1": "pool.ntp.org"})
+	s.Seed("setting", map[string]any{"_id": "s-mgmt", "key": "mgmt", "auto_upgrade_hour": float64(3),
+		"x_ssh_enabled": true, "x_ssh_password": "hunter2", "utm_token": "tok-0001"})
+	s.Seed("radiusprofile", map[string]any{"_id": "r-def", "name": "Default", "attr_no_delete": true,
+		"auth_servers": []any{map[string]any{"port": float64(1812), "x_secret": "shh"}}, "vlan_enabled": false})
+	s.Seed("scheduletask", map[string]any{"_id": "t-1", "name": "speedtest", "action": "speedtest", "cron_expr": "0 7 * * *"})
 }
 
 func TestExportRoundTripsThroughObserveMode(t *testing.T) {
@@ -87,13 +99,16 @@ func TestExportRoundTripsThroughObserveMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// WAN, VPN, WPA-Enterprise WiFi and the odd port forward fall back to UnifiObject
+	// (plus the RADIUS profile, schedule and the fake's built-in Default user group).
 	if len(res.Networks) != 2 || len(res.WiFi) != 2 || len(res.PortForwards) != 2 || len(res.Reservations) != 3 ||
-		len(res.Skipped) != 5 {
-		t.Fatalf("counts: nets=%d wifi=%d pf=%d resv=%d skipped=%v", len(res.Networks), len(res.WiFi),
-			len(res.PortForwards), len(res.Reservations), res.Skipped)
+		len(res.Devices) != 1 || len(res.Settings) != 2 || len(res.Objects) != 7 || len(res.Skipped) != 1 {
+		t.Fatalf("counts: nets=%d wifi=%d pf=%d resv=%d dev=%d set=%d obj=%d skipped=%v", len(res.Networks), len(res.WiFi),
+			len(res.PortForwards), len(res.Reservations), len(res.Devices), len(res.Settings), len(res.Objects), res.Skipped)
 	}
-	for _, it := range append(append(append(append([]export.Item{}, res.Networks...), res.WiFi...), res.PortForwards...),
-		res.Reservations...) {
+	all := append(append(append(append([]export.Item{}, res.Networks...), res.WiFi...), res.PortForwards...), res.Reservations...)
+	all = append(append(append(all, res.Devices...), res.Settings...), res.Objects...)
+	for _, it := range all {
 		if len(it.Pending) != 0 {
 			t.Errorf("%s does not round-trip: %v", it.Object.GetName(), it.Pending)
 		}
@@ -102,17 +117,7 @@ func TestExportRoundTripsThroughObserveMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`wlanconf "Corp": security "wpaeap"`, `networkconf "Internet 1"`,
-		`portforward "Odd": WAN interface "wan3"`, "name: plex-remote", "networkRef:", "name: Plex (remote)",
-		"mode: Observe", "deletionPolicy: Orphan", "name: mac-9e0900", "name: mac-42f8cf", "mac: d8:3a:dd:d9:c9:0a",
-		"note: Pi 5", "localDNSRecord: laptop", `user "Bad": fixed IP ""`, "DHCP reservations: 3"} {
-		if !strings.Contains(string(out), want) {
-			t.Errorf("output is missing %q", want)
-		}
-	}
-	if strings.Contains(string(out), "passphrase") && !strings.Contains(string(out), "passphrases are not exported") {
-		t.Error("passphrases must never be exported")
-	}
+	checkYAML(t, string(out))
 
 	// Apply the YAML to a cluster and run the real reconcilers in Observe mode.
 	scheme := runtime.NewScheme()
@@ -145,7 +150,8 @@ func TestExportRoundTripsThroughObserveMode(t *testing.T) {
 	}
 	kube := fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
 		WithStatusSubresource(&unifiv1alpha1.Network{}, &unifiv1alpha1.WirelessNetwork{}, &unifiv1alpha1.PortForward{},
-			&unifiv1alpha1.DHCPReservation{}).Build()
+			&unifiv1alpha1.DHCPReservation{}, &unifiv1alpha1.Device{}, &unifiv1alpha1.SiteSetting{},
+			&unifiv1alpha1.UnifiObject{}).Build()
 
 	type rec interface {
 		Reconcile(context.Context, ctrl.Request) (ctrl.Result, error)
@@ -172,7 +178,11 @@ func TestExportRoundTripsThroughObserveMode(t *testing.T) {
 	if strings.Contains(string(out), "network_id") || strings.Contains(string(out), "networkName") {
 		t.Error("reservations must leave the (often stale) network unmanaged")
 	}
-	for _, c := range []string{"networkconf", "wlanconf", "portforward", "user", "group/user"} {
+	run(controller.NewDeviceReconciler(kube), res.Devices, func() unifiv1alpha1.Managed { return &unifiv1alpha1.Device{} })
+	run(controller.NewSiteSettingReconciler(kube), res.Settings, func() unifiv1alpha1.Managed { return &unifiv1alpha1.SiteSetting{} })
+	run(controller.NewUnifiObjectReconciler(kube), res.Objects, func() unifiv1alpha1.Managed { return &unifiv1alpha1.UnifiObject{} })
+	for _, c := range []string{"networkconf", "wlanconf", "portforward", "user", "group/user", "device", "setting/mgmt",
+		"setting/ntp", "radiusprofile", "scheduletask"} {
 		if n := api.Count("POST", c) + api.Count("PUT", c) + api.Count("DELETE", c); n != 0 {
 			t.Errorf("%s: %d writes during export/observe", c, n)
 		}
@@ -210,5 +220,29 @@ func TestExportReportsFieldsThatWouldChange(t *testing.T) {
 	}
 	if s := strings.Join(res.Summary(), "\n"); !strings.Contains(s, "WirelessNetwork/legacy: pmf_mode") {
 		t.Fatalf("summary should list it:\n%s", s)
+	}
+}
+
+// checkYAML checks the rendered export for expected content and leaked secrets.
+func checkYAML(t *testing.T, out string) {
+	t.Helper()
+	for _, want := range []string{"name: wlanconf-corp", "name: networkconf-internet-1",
+		"name: portforward-odd", "pfwd_interface: wan3", "name: plex-remote", "networkRef:", "name: Plex (remote)",
+		"name: office-ap", "mac: aa:bb:cc:00:00:01", "minRSSI: -75", "tagged_vlan_mgmt: block_all", "snmp_location: office",
+		"key: mgmt", "auto_upgrade_hour: 3", "name: radiusprofile-default", "cron_expr: 0 7 * * *",
+		"SiteSetting/mgmt: utm_token", "UnifiObject/radiusprofile-default: auth_servers",
+		"mode: Observe", "deletionPolicy: Orphan", "name: mac-9e0900", "name: mac-42f8cf", "mac: d8:3a:dd:d9:c9:0a",
+		"note: Pi 5", "localDNSRecord: laptop", `user "Bad": fixed IP ""`, "DHCP reservations: 3"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output is missing %q", want)
+		}
+	}
+	if strings.Contains(out, "passphrase") && !strings.Contains(out, "passphrases are not exported") {
+		t.Error("passphrases must never be exported")
+	}
+	for _, secret := range []string{"hunter2", "shh", "tok-0001", "devkey", "uptime"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("export leaks %q", secret)
+		}
 	}
 }

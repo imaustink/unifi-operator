@@ -65,6 +65,39 @@ unifiController:
   password: ""
   apiKey: ""
 
+# -- Scheduled settings backups (.unf) of the Network application, written to a
+# PersistentVolumeClaim by a CronJob running unifi-backup from the operator
+# image. A .unf restores every setting, including ones the operator doesn't
+# manage and secrets it never exports, so it is the disaster-recovery copy.
+# It contains every secret (WiFi keys, VPN and SSH passwords) under weak
+# encryption: keep the volume private.
+backup:
+  enabled: false
+  # -- Cron schedule (in the cluster's time zone unless timeZone is set).
+  schedule: "0 4 * * *"
+  timeZone: ""
+  url: https://192.168.1.1
+  site: default
+  apiStyle: UnifiOS
+  insecureSkipVerify: true
+  # -- Number of backups to keep; older ones are deleted.
+  keep: 30
+  # -- Secret with a local admin's credentials (usually the operator's own).
+  existingSecret: ""
+  usernameKey: username
+  passwordKey: password
+  persistence:
+    # -- Use an existing claim instead of creating one.
+    existingClaim: ""
+    storageClass: ""
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
 podAnnotations: {}
 podLabels: {}
 

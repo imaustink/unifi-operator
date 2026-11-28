@@ -2,6 +2,7 @@ package v1alpha1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -80,6 +81,22 @@ type ManagedSpec struct {
 	// +kubebuilder:default=Manage
 	// +optional
 	Mode ManagementMode `json:"mode,omitempty"`
+
+	// fields sets raw UniFi fields on the object, using the API's own field
+	// names (e.g. {"mdns_enabled": true}). They are owned like the typed
+	// fields: drift is reverted. They may not repeat a field the typed spec
+	// already sets. unifi-export fills this with every setting the typed spec
+	// doesn't cover, so the resource describes the whole object.
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Type=object
+	// +optional
+	Fields *runtime.RawExtension `json:"fields,omitempty"`
+
+	// secretFields sets raw UniFi fields from Secrets (in the same namespace),
+	// e.g. {"x_password": {"name": "vpn-users", "key": "alice"}}. Use it for
+	// passwords and keys, which unifi-export never writes into fields.
+	// +optional
+	SecretFields map[string]SecretKeySelector `json:"secretFields,omitempty"`
 }
 
 // ManagedStatus is the observed state common to every synced resource.

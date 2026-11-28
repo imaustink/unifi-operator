@@ -133,7 +133,7 @@ func (s *Server) insert(k string, obj map[string]any) string {
 		id = hex.EncodeToString(b)
 		obj["_id"] = id
 	}
-	obj["site_id"] = "site-default"
+	obj["site_id"] = siteID
 	if s.collections[k] == nil {
 		s.collections[k] = map[string]map[string]any{}
 	}
@@ -196,7 +196,11 @@ func fail(w http.ResponseWriter, msg string) {
 	writeJSON(w, http.StatusBadRequest, map[string]any{"meta": map[string]any{"rc": "error", "msg": msg}, "data": []any{}})
 }
 
-const apiPrefix = "api"
+const (
+	apiPrefix   = "api"
+	restSegment = "rest"
+	siteID      = "site-default"
+)
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
@@ -220,13 +224,15 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case len(parts) == 5 && parts[0] == "v2" && parts[4] == "apgroups": // /v2/api/site/{site}/apgroups
 		writeJSON(w, http.StatusOK, s.apGroups)
+	case s.handleExtra(w, r, parts):
+		// devices, settings and backups
 	case len(parts) == 5 && parts[0] == apiPrefix && parts[3] == "stat" && parts[4] == "sysinfo": // /api/s/{site}/stat/sysinfo
 		s.ok(w, map[string]any{"version": "9.5.21", "name": "fake-console"})
 	case len(parts) == 5 && parts[0] == apiPrefix && parts[3] == "group" && parts[4] == "user" && r.Method == http.MethodPost:
 		// /api/s/{site}/group/user: how client records are created.
 		s.Requests["POST group/user"]++
 		s.handleCreateClients(w, r)
-	case (len(parts) == 5 || len(parts) == 6) && parts[0] == apiPrefix && parts[1] == "s" && parts[3] == "rest":
+	case (len(parts) == 5 || len(parts) == 6) && parts[0] == apiPrefix && parts[1] == "s" && parts[3] == restSegment:
 		// /api/s/{site}/rest/{collection}[/{id}]
 		if parts[2] != "default" {
 			fail(w, "api.err.NoSiteContext")
@@ -285,7 +291,7 @@ func (s *Server) handleREST(w http.ResponseWriter, r *http.Request, collection, 
 			return
 		}
 		obj["_id"] = id
-		obj["site_id"] = "site-default"
+		obj["site_id"] = siteID
 		s.collections[k][id] = obj
 		s.ok(w, maps.Clone(obj))
 	case r.Method == http.MethodDelete && id != "":
@@ -326,4 +332,72 @@ func (s *Server) handleCreateClients(w http.ResponseWriter, r *http.Request) {
 		results = append(results, map[string]any{"meta": map[string]any{"rc": "ok"}, "data": []any{maps.Clone(s.collections["user"][id])}})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"meta": map[string]any{"rc": "ok"}, "data": results})
+}
+
+// handleExtra serves the endpoints that aren't plain REST collections:
+// devices, settings and backups. It reports whether it handled the request.
+func (s *Server) handleExtra(w http.ResponseWriter, r *http.Request, parts []string) bool {
+	switch {
+	case len(parts) == 5 && parts[0] == apiPrefix && parts[3] == "stat" && parts[4] == "device": // /api/s/{site}/stat/device
+		s.Requests["GET stat/device"]++
+		out := make([]map[string]any, 0, len(s.collections["device"]))
+		for _, o := range s.collections["device"] {
+			out = append(out, maps.Clone(o))
+		}
+		s.ok(w, out...)
+	case len(parts) == 6 && parts[0] == apiPrefix && parts[3] == restSegment && parts[4] == "device" && r.Method == http.MethodPut:
+		// /api/s/{site}/rest/device/{id}: partial update
+		s.Requests["PUT device"]++
+		dev := s.collections["device"][parts[5]]
+		var patch map[string]any
+		if dev == nil || json.NewDecoder(r.Body).Decode(&patch) != nil {
+			fail(w, "api.err.InvalidPayload")
+			return true
+		}
+		maps.Copy(dev, patch)
+		s.ok(w, maps.Clone(dev))
+	case (len(parts) == 6 || len(parts) == 7) && parts[0] == apiPrefix && parts[3] == restSegment && parts[4] == "setting":
+		// /api/s/{site}/rest/setting/{key}[/{id}]
+		s.handleSetting(w, r, parts[5], strings.Join(parts[6:], ""))
+	case len(parts) == 5 && parts[0] == apiPrefix && parts[3] == "cmd" && parts[4] == "backup" && r.Method == http.MethodPost:
+		s.Requests["POST cmd/backup"]++
+		s.ok(w, map[string]any{"url": "/dl/backup/9.5.21.unf"})
+	case len(parts) == 3 && parts[0] == "dl" && parts[1] == "backup" && r.Method == http.MethodGet:
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write([]byte("fake-unf-backup"))
+	default:
+		return false
+	}
+	return true
+}
+
+// handleSetting serves rest/setting/{key}[/{id}]: settings live in the
+// "setting" collection, one object per key; they can only be read and updated.
+func (s *Server) handleSetting(w http.ResponseWriter, r *http.Request, key, id string) {
+	var match map[string]any
+	for _, o := range s.collections["setting"] {
+		if o["key"] == key && (id == "" || o["_id"] == id) {
+			match = o
+		}
+	}
+	switch {
+	case r.Method == http.MethodGet && match == nil && id == "":
+		s.ok(w)
+	case match == nil:
+		fail(w, "api.err.Invalid")
+	case r.Method == http.MethodGet:
+		s.ok(w, maps.Clone(match))
+	case r.Method == http.MethodPut && id != "":
+		s.Requests["PUT setting/"+key]++
+		var obj map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&obj); err != nil || obj["key"] != key {
+			fail(w, "api.err.InvalidPayload")
+			return
+		}
+		obj["_id"], obj["site_id"] = id, siteID
+		s.collections["setting"][id] = obj
+		s.ok(w, maps.Clone(obj))
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
 }

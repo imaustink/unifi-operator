@@ -1,0 +1,13 @@
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: UnifiObject
+metadata:
+  name: speedtest-schedule
+spec:
+  controllerRef:
+    name: home
+  collection: scheduletask
+  name: speedtest
+  fields:
+    action: speedtest
+    cron_expr: "0 7 * * *"
+    execute_only_once: false

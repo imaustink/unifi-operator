@@ -37,3 +37,41 @@ func TestMergeDoesNotMutate(t *testing.T) {
 		t.Fatalf("bad merge: base=%v out=%v", base, out)
 	}
 }
+
+func TestKeyedLists(t *testing.T) {
+	keys := ListKeys{"radio_table": "radio", "port_overrides": "port_idx"}
+	cur := Object{
+		"name": "AP",
+		"radio_table": []any{
+			map[string]any{"radio": "ng", "channel": float64(6), "ht": float64(20), "min_rssi": float64(-80)},
+			map[string]any{"radio": "na", "channel": "44", "ht": float64(80)},
+		},
+		"port_overrides": []any{map[string]any{"port_idx": float64(1), "name": "Port 1", "poe_mode": "auto"}},
+	}
+	same := Object{"radio_table": []any{map[string]any{"radio": "na", "channel": float64(44)}}}
+	if d := DiffKeyed(cur, same, keys); len(d) != 0 {
+		t.Fatalf("subset of one element must match, got %v", d)
+	}
+	want := Object{
+		"name":           "AP",
+		"radio_table":    []any{map[string]any{"radio": "ng", "channel": "11"}},
+		"port_overrides": []any{map[string]any{"port_idx": 8, "tagged_vlan_mgmt": "block_all"}},
+	}
+	if d := DiffKeyed(cur, want, keys); !slices.Equal(d, []string{"port_overrides", "radio_table"}) {
+		t.Fatalf("got %v", d)
+	}
+	merged := MergeKeyed(cur, keys, want)
+	if d := DiffKeyed(merged, want, keys); len(d) != 0 {
+		t.Fatalf("merged object still differs: %v", d)
+	}
+	radios := merged["radio_table"].([]any)
+	if len(radios) != 2 || radios[0].(map[string]any)["min_rssi"] != float64(-80) || radios[1].(map[string]any)["ht"] != float64(80) {
+		t.Fatalf("unmanaged elements/fields lost: %v", radios)
+	}
+	if ports := merged["port_overrides"].([]any); len(ports) != 2 {
+		t.Fatalf("new port override not appended: %v", ports)
+	}
+	if len(cur["port_overrides"].([]any)) != 1 {
+		t.Fatal("MergeKeyed mutated its input")
+	}
+}

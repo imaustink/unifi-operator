@@ -49,9 +49,9 @@ func (DHCPReservationKind) Identity(d *Desired) (string, string) {
 	return "mac", mac
 }
 
-// Create adds a client record for a device UniFi has not seen yet.
-func (DHCPReservationKind) Create(ctx context.Context, uc *unifi.Client, obj unifi.Object) (unifi.Object, error) {
-	return uc.CreateClientRecord(ctx, obj)
+// Store is the client records (created through group/user, never deleted).
+func (DHCPReservationKind) Store(uc *unifi.Client, _ *unifiv1alpha1.DHCPReservation) unifi.Store {
+	return uc.Clients()
 }
 
 // Release drops the reservation (and the local DNS record, if this resource

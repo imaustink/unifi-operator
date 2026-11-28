@@ -1,0 +1,18 @@
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: Device
+metadata:
+  name: office-ap
+spec:
+  controllerRef:
+    name: home
+  mac: "aa:bb:cc:00:00:01"   # matched by MAC; adopt the device in UniFi first
+  name: Office AP
+  ledOverride: "off"
+  radios:
+    - radio: na
+      channel: "36"
+      width: 80
+      txPowerMode: auto
+  portOverrides:             # switches/gateways: raw port_overrides, by port_idx
+    - port_idx: 8
+      tagged_vlan_mgmt: block_all

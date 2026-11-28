@@ -89,6 +89,15 @@ spec:
                 - Delete
                 - Orphan
                 type: string
+              fields:
+                description: |-
+                  fields sets raw UniFi fields on the object, using the API's own field
+                  names (e.g. {"mdns_enabled": true}). They are owned like the typed
+                  fields: drift is reverted. They may not repeat a field the typed spec
+                  already sets. unifi-export fills this with every setting the typed spec
+                  doesn't cover, so the resource describes the whole object.
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
               ip:
                 description: ip is the fixed address handed to the client.
                 pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
@@ -141,6 +150,28 @@ spec:
               note:
                 description: note is the client's note in UniFi. Unset leaves it unmanaged.
                 type: string
+              secretFields:
+                additionalProperties:
+                  description: SecretKeySelector selects a key of a Secret in the
+                    same namespace.
+                  properties:
+                    key:
+                      description: key within the Secret.
+                      minLength: 1
+                      type: string
+                    name:
+                      description: name of the Secret.
+                      minLength: 1
+                      type: string
+                  required:
+                  - key
+                  - name
+                  type: object
+                description: |-
+                  secretFields sets raw UniFi fields from Secrets (in the same namespace),
+                  e.g. {"x_password": {"name": "vpn-users", "key": "alice"}}. Use it for
+                  passwords and keys, which unifi-export never writes into fields.
+                type: object
             required:
             - controllerRef
             - ip

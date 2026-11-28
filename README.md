@@ -11,6 +11,13 @@ that talks directly to the UniFi Network API.
 | `WirelessNetwork` | Settings > WiFi (`wlanconf`) | `wifi` |
 | `PortForward` | Settings > Routing > Port Forwarding (`portforward`) | `pfwd` |
 | `DHCPReservation` | A client's fixed IP, alias, note and local DNS record (`user`) | `resv` |
+| `Device` | An adopted AP/switch/gateway: name, LED, radios, port overrides, ... (matched by MAC) | `udev` |
+| `SiteSetting` | One site setting (`rest/setting/<key>`: ntp, mgmt, country, teleport, ...) | `uset` |
+| `UnifiObject` | Any other REST collection by name (WAN/VPN networks, VPN accounts, schedules, user groups, RADIUS profiles, routes, firewall groups, ...) | `uobj` |
+
+Every kind also takes `spec.fields`, raw UniFi fields (API names) owned on top of the typed
+spec, and `spec.secretFields`, raw fields read from Secrets. With those, a resource can
+describe its whole object, and `unifi-export` produces exactly that.
 
 API group: `unifi.imaustink.github.io/v1alpha1`
 
@@ -77,13 +84,24 @@ then hand it over.
      > unifi.yaml
    ```
 
-   Every resource keeps its exact UniFi name (so it is **adopted**, not
-   duplicated) and gets `mode: Observe` and `deletionPolicy: Orphan`. WiFi
-   passphrases are not exported; they stay unmanaged until you add a
-   `passphraseSecretRef`. Objects the CRDs can't represent yet (WAN and VPN
-   networks, WPA-Enterprise WiFi, ...) are listed as skipped and left alone.
+   It exports the whole site: networks, WiFi, port forwards, DHCP
+   reservations, devices, all site settings and the other REST collections.
+   Objects a typed kind can't represent (WAN and VPN networks, WPA-Enterprise
+   WiFi, ...) fall back to `UnifiObject`, and every field a typed kind doesn't
+   own goes into `spec.fields`, so the resources describe the whole
+   configuration. Every resource keeps its exact UniFi name (or MAC, or
+   setting key) so it is **adopted**, not duplicated, and gets
+   `mode: Observe` and `deletionPolicy: Orphan`.
+
+   **Secrets are never exported.** Any field holding a password, key or token
+   (by name, at any depth) is left out and stays as it is in UniFi; the
+   summary lists them. Manage top-level ones with `secretFields` (or
+   `passphraseSecretRef` for WiFi). A field with a secret nested inside, like a
+   RADIUS profile's servers, is left out whole, because managing it without the
+   secret would overwrite the secret.
+
    The tool runs each resource back through the operator's own logic and
-   lists, per resource, any field Manage mode would change.
+   lists any field Manage mode would change.
 
 2. **Observe.** Apply or commit the file. In Observe mode the operator binds to
    each object and reports, without writing anything:
@@ -112,6 +130,10 @@ then hand it over.
   Set `spec.deletionPolicy: Orphan` to leave it in place. Deleting a `DHCPReservation`
   only removes the reservation (and its local DNS record, if it set one); the client record
   and its history stay in UniFi.
+- **Devices and site settings** are never created or deleted: adopt a device in UniFi first;
+  deleting a `Device` or `SiteSetting` only stops managing it. Device updates send only the
+  changed fields. Radios and port overrides are matched by band and `port_idx`: only the ones
+  listed (and the fields they set) are managed.
 - **Out-of-band deletes** are healed: the object is recreated and rebound.
 - **Create-only defaults.** Values that are required to create an object but that you may
   reasonably manage in the UI (a WLAN's AP groups, user group and default network) are only
@@ -123,6 +145,27 @@ then hand it over.
 
 Check `kubectl describe` for the `Ready` condition. Reasons: `Synced`,
 `ControllerNotReady`, `DependencyNotReady`, `InvalidSpec`, `AmbiguousMatch`, `APIError`.
+
+## Backups
+
+Configuration in git covers what you manage; a settings backup covers the rest (secrets the
+operator never exports, UniFi OS-level state) and is what you restore onto a replacement
+console. The chart can run `unifi-backup` (also in the operator image) on a schedule:
+
+```yaml
+backup:
+  enabled: true
+  existingSecret: unifi-login   # a local admin's username/password
+  schedule: "0 4 * * *"
+  keep: 30
+  persistence:
+    storageClass: longhorn
+```
+
+Each run asks the Network application for a fresh settings backup (`.unf`, a few hundred KB)
+and keeps the newest `keep`. A `.unf` holds every secret under weak encryption: keep the
+volume private. Restore it in UniFi (Settings > System > Backups > Restore), then the
+operator reconnects and reports drift against git.
 
 ## Compatibility
 

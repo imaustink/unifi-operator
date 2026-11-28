@@ -15,9 +15,12 @@ rules:
 - apiGroups:
   - unifi.imaustink.github.io
   resources:
+  - devices
   - dhcpreservations
   - networks
   - portforwards
+  - sitesettings
+  - unifiobjects
   - wirelessnetworks
   verbs:
   - get
@@ -28,19 +31,25 @@ rules:
 - apiGroups:
   - unifi.imaustink.github.io
   resources:
+  - devices/finalizers
   - dhcpreservations/finalizers
   - networks/finalizers
   - portforwards/finalizers
+  - sitesettings/finalizers
+  - unifiobjects/finalizers
   - wirelessnetworks/finalizers
   verbs:
   - update
 - apiGroups:
   - unifi.imaustink.github.io
   resources:
+  - devices/status
   - dhcpreservations/status
   - networks/status
   - portforwards/status
+  - sitesettings/status
   - unificontrollers/status
+  - unifiobjects/status
   - wirelessnetworks/status
   verbs:
   - get

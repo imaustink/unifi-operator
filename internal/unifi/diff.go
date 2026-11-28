@@ -102,3 +102,98 @@ func Merge(base Object, overlays ...Object) Object {
 	}
 	return out
 }
+
+// ListKeys names list fields whose elements are objects identified by a key
+// field, e.g. {"radio_table": "radio", "port_overrides": "port_idx"}. Desired
+// elements are matched to current ones by that key: only the fields they set
+// are compared and merged, and current elements they don't mention are kept.
+type ListKeys map[string]string
+
+// DiffKeyed is Diff with keyed lists compared element by element.
+func DiffKeyed(current, desired Object, keys ListKeys) []string {
+	if len(keys) == 0 {
+		return Diff(current, desired)
+	}
+	cur, des := Normalize(current), Normalize(desired)
+	plain := Object{}
+	var out []string
+	for k, dv := range des {
+		key, keyed := keys[k]
+		if !keyed {
+			plain[k] = dv
+			continue
+		}
+		if !keyedSubset(cur[k], dv, key) {
+			out = append(out, k)
+		}
+	}
+	out = append(out, Diff(cur, plain)...)
+	sort.Strings(out)
+	return out
+}
+
+// MergeKeyed is Merge with keyed lists merged element by element.
+func MergeKeyed(base Object, keys ListKeys, overlays ...Object) Object {
+	out := Merge(Normalize(base))
+	for _, o := range overlays {
+		for k, v := range Normalize(o) {
+			if key, keyed := keys[k]; keyed {
+				out[k] = mergeList(out[k], v, key)
+			} else {
+				out[k] = v
+			}
+		}
+	}
+	return out
+}
+
+func elems(v any) []map[string]any {
+	l, _ := v.([]any)
+	out := make([]map[string]any, 0, len(l))
+	for _, e := range l {
+		if m, ok := e.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func find(list []map[string]any, key string, val any) map[string]any {
+	for _, e := range list {
+		if scalarString(e[key]) == scalarString(val) {
+			return e
+		}
+	}
+	return nil
+}
+
+func keyedSubset(current, desired any, key string) bool {
+	cur := elems(current)
+	for _, d := range elems(desired) {
+		c := find(cur, key, d[key])
+		if c == nil || !looseEqual(c, d) {
+			return false
+		}
+	}
+	return true
+}
+
+func mergeList(current, desired any, key string) []any {
+	cur := elems(current)
+	out := make([]any, 0, len(cur))
+	used := map[string]bool{}
+	for _, c := range cur {
+		e := maps.Clone(c)
+		if d := find(elems(desired), key, c[key]); d != nil {
+			maps.Copy(e, d)
+			used[scalarString(c[key])] = true
+		}
+		out = append(out, e)
+	}
+	for _, d := range elems(desired) {
+		if !used[scalarString(d[key])] {
+			out = append(out, maps.Clone(d))
+		}
+	}
+	return out
+}

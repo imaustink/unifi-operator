@@ -198,6 +198,18 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "dhcpreservation")
 		os.Exit(1)
 	}
+	if err := controller.NewDeviceReconciler(mgr.GetClient()).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "device")
+		os.Exit(1)
+	}
+	if err := controller.NewSiteSettingReconciler(mgr.GetClient()).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "sitesetting")
+		os.Exit(1)
+	}
+	if err := controller.NewUnifiObjectReconciler(mgr.GetClient()).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "unifiobject")
+		os.Exit(1)
+	}
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
