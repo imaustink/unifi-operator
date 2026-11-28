@@ -105,3 +105,23 @@ func TestConfigValidation(t *testing.T) {
 		t.Error("expected error without API key")
 	}
 }
+
+// A collection that refuses GET by id (wlangroup) is read from its list.
+func TestGetFallsBackToList(t *testing.T) {
+	ctx := context.Background()
+	s := fake.NewServer("k")
+	defer s.Close()
+	c := newClient(t, s.URL, "k", unifi.APIStyleUnifiOS)
+	id := s.Seed("wlangroup", map[string]any{"name": "Default"})
+
+	if _, err := c.Get(ctx, "wlangroup", id); err == nil {
+		t.Fatal("fake must refuse GET by id on wlangroup")
+	}
+	got, err := c.REST("wlangroup").Get(ctx, id)
+	if err != nil || got.Name() != "Default" {
+		t.Fatalf("store get: %v %v", got, err)
+	}
+	if _, err := c.REST("wlangroup").Get(ctx, "missing"); !unifi.IsNotFound(err) {
+		t.Fatalf("missing id must be NotFound, got %v", err)
+	}
+}

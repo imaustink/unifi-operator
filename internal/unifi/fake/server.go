@@ -251,6 +251,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleREST(w http.ResponseWriter, r *http.Request, collection, id string) {
 	k := collection
+	if r.Method == http.MethodGet && id != "" && collection == "wlangroup" {
+		// Like Network 9+: the legacy WLAN groups list, but GET by id is refused.
+		fail(w, "api.err.InvalidObject")
+		return
+	}
 	_, exists := s.collections[k][id]
 	if id != "" && !exists {
 		fail(w, "api.err.IdInvalid")

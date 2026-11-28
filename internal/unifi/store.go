@@ -40,7 +40,35 @@ func (s restStore) List(ctx context.Context) ([]Object, error) {
 	return s.c.List(ctx, s.collection)
 }
 func (s restStore) Get(ctx context.Context, id string) (Object, error) {
-	return s.c.Get(ctx, s.collection, id)
+	o, err := s.c.Get(ctx, s.collection, id)
+	if err != nil && getByIDRefused(err) {
+		// Some legacy collections (wlangroup on Network 9+) list fine but
+		// reject GET by id with api.err.InvalidObject: find it in the list.
+		return getFromList(ctx, s, id)
+	}
+	return o, err
+}
+
+// getByIDRefused reports whether the controller refused a GET by id itself,
+// as opposed to the object not existing.
+func getByIDRefused(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest &&
+		apiErr.Message == "api.err.InvalidObject"
+}
+
+// getFromList returns the object with id from the store's list.
+func getFromList(ctx context.Context, s Store, id string) (Object, error) {
+	all, err := s.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range all {
+		if o.ID() == id {
+			return o, nil
+		}
+	}
+	return nil, fmt.Errorf("%s/%s: %w", s.Name(), id, ErrNotFound)
 }
 func (s restStore) Create(ctx context.Context, obj Object) (Object, error) {
 	return s.c.Create(ctx, s.collection, obj)
@@ -79,16 +107,7 @@ func (s deviceStore) List(ctx context.Context) ([]Object, error) {
 	return env.Data, nil
 }
 func (s deviceStore) Get(ctx context.Context, id string) (Object, error) {
-	all, err := s.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, o := range all {
-		if o.ID() == id {
-			return o, nil
-		}
-	}
-	return nil, fmt.Errorf("device/%s: %w", id, ErrNotFound)
+	return getFromList(ctx, s, id)
 }
 func (s deviceStore) Create(context.Context, Object) (Object, error) { return nil, ErrUnsupported }
 func (s deviceStore) Update(ctx context.Context, id string, _, patch Object) error {
