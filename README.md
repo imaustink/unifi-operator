@@ -10,6 +10,7 @@ that talks directly to the UniFi Network API.
 | `Network` | Settings > Networks (`networkconf`) | `unet` |
 | `WirelessNetwork` | Settings > WiFi (`wlanconf`) | `wifi` |
 | `PortForward` | Settings > Routing > Port Forwarding (`portforward`) | `pfwd` |
+| `DHCPReservation` | A client's fixed IP, alias, note and local DNS record (`user`) | `resv` |
 
 API group: `unifi.imaustink.github.io/v1alpha1`
 
@@ -39,7 +40,7 @@ or apply one yourself (see `config/samples/`). Then declare what you want:
 ```sh
 kubectl -n unifi create secret generic iot-wifi --from-literal=passphrase='<wifi password>'
 kubectl -n unifi apply -k config/samples     # edit IPs and names first
-kubectl -n unifi get unifi,unet,wifi,pfwd
+kubectl -n unifi get unifi,unet,wifi,pfwd,resv
 ```
 
 Chart values worth knowing: `metrics.enabled` / `metrics.serviceMonitor.enabled`,
@@ -88,7 +89,7 @@ then hand it over.
    each object and reports, without writing anything:
 
    ```sh
-   kubectl -n unifi get unet,wifi,pfwd     # READY True / REASON InSync = nothing would change
+   kubectl -n unifi get unet,wifi,pfwd,resv  # READY True / REASON InSync = nothing would change
    kubectl -n unifi get pfwd plex -o jsonpath='{.status.pendingChanges}'
    ```
 
@@ -105,9 +106,12 @@ then hand it over.
 - **Adoption by name.** If no object is bound yet, the operator looks for an existing UniFi
   object with the same name (`spec.name`, defaulting to `metadata.name`) and takes it over.
   `status.adopted` records that. Two objects with the same name produce an
-  `AmbiguousMatch` condition instead of guessing.
+  `AmbiguousMatch` condition instead of guessing. `DHCPReservation` is the exception:
+  it matches the client record by `spec.mac`.
 - **Deletion.** A finalizer deletes the UniFi object when the resource is deleted.
-  Set `spec.deletionPolicy: Orphan` to leave it in place.
+  Set `spec.deletionPolicy: Orphan` to leave it in place. Deleting a `DHCPReservation`
+  only removes the reservation (and its local DNS record, if it set one); the client record
+  and its history stay in UniFi.
 - **Out-of-band deletes** are healed: the object is recreated and rebound.
 - **Create-only defaults.** Values that are required to create an object but that you may
   reasonably manage in the UI (a WLAN's AP groups, user group and default network) are only

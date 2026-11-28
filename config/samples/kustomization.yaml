@@ -4,4 +4,5 @@ resources:
 - unifi_v1alpha1_portforward.yaml
 - unifi_v1alpha1_wirelessnetwork.yaml
 - unifi_v1alpha1_network.yaml
+- unifi_v1alpha1_dhcpreservation.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

@@ -45,4 +45,13 @@ resources:
   kind: Network
   path: github.com/imaustink/unifi-operator/api/v1alpha1
   version: v1alpha1
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: imaustink.github.io
+  group: unifi
+  kind: DHCPReservation
+  path: github.com/imaustink/unifi-operator/api/v1alpha1
+  version: v1alpha1
 version: "3"

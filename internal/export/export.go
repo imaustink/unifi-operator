@@ -52,12 +52,16 @@ type Result struct {
 	Networks     []Item
 	WiFi         []Item
 	PortForwards []Item
+	Reservations []Item
 	Skipped      []Skip
 }
 
 var (
 	portPattern = regexp.MustCompile(`^[0-9]+([-,][0-9]+)*$`)
 	subnetRe    = regexp.MustCompile(`^[0-9.]+/[0-9]{1,2}$`)
+	ipRe        = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3}){3}$`)
+	macRe       = regexp.MustCompile(`^([0-9a-f]{2}:){5}[0-9a-f]{2}$`)
+	dnsRecordRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
 	nonDNS      = regexp.MustCompile(`[^a-z0-9]+`)
 )
 
@@ -109,7 +113,8 @@ func (o Options) meta(name string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{Name: name, Namespace: o.Namespace}
 }
 
-// Export reads networks, WiFi networks and port forwards from uc.
+// Export reads networks, WiFi networks, port forwards and DHCP reservations
+// (clients with a fixed IP) from uc.
 func Export(ctx context.Context, uc *unifi.Client, opts Options) (*Result, error) {
 	res := &Result{}
 	nets, err := uc.List(ctx, "networkconf")
@@ -124,9 +129,14 @@ func Export(ctx context.Context, uc *unifi.Client, opts Options) (*Result, error
 	if err != nil {
 		return nil, fmt.Errorf("listing port forwards: %w", err)
 	}
+	clients, err := uc.List(ctx, "user")
+	if err != nil {
+		return nil, fmt.Errorf("listing clients: %w", err)
+	}
 	for _, l := range [][]unifi.Object{nets, wlans, pfwds} {
 		sort.Slice(l, func(i, j int) bool { return l[i].Name() < l[j].Name() })
 	}
+	sort.Slice(clients, func(i, j int) bool { return clientLabel(clients[i]) < clientLabel(clients[j]) })
 
 	netNames, netByID := names{}, map[string]string{} // UniFi id -> k8s name
 	for _, o := range nets {
@@ -161,7 +171,20 @@ func Export(ctx context.Context, uc *unifi.Client, opts Options) (*Result, error
 		res.PortForwards = append(res.PortForwards, Item{Object: p, ID: o.ID()})
 	}
 
-	if err := roundTrip(ctx, uc, res, nets, wlans, pfwds); err != nil {
+	resvNames := names{}
+	for _, o := range clients {
+		if !boolean(o, "use_fixedip") {
+			continue
+		}
+		d, reason := toReservation(o, opts, resvNames)
+		if d == nil {
+			res.Skipped = append(res.Skipped, Skip{"user", clientLabel(o), reason})
+			continue
+		}
+		res.Reservations = append(res.Reservations, Item{Object: d, ID: o.ID()})
+	}
+
+	if err := roundTrip(ctx, uc, res, nets, wlans, pfwds, clients); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -308,9 +331,49 @@ func toPortForward(o unifi.Object, opts Options, used names) (*unifiv1alpha1.Por
 	return p, ""
 }
 
+// clientLabel is how a client is shown in UniFi: its alias, else hostname, else MAC.
+func clientLabel(o unifi.Object) string {
+	for _, k := range []string{"name", "hostname", "mac"} {
+		if v := str(o, k); v != "" {
+			return v
+		}
+	}
+	return o.ID()
+}
+
+func toReservation(o unifi.Object, opts Options, used names) (*unifiv1alpha1.DHCPReservation, string) {
+	mac, ip := strings.ToLower(str(o, "mac")), str(o, "fixed_ip")
+	if !macRe.MatchString(mac) {
+		return nil, fmt.Sprintf("MAC %q is not a colon-separated MAC address", mac)
+	}
+	if !ipRe.MatchString(ip) {
+		return nil, fmt.Sprintf("fixed IP %q is not an IPv4 address", ip)
+	}
+	// The network is left unmanaged: UniFi picks it from the IP, and records
+	// often carry stale network ids from older controllers.
+	spec := unifiv1alpha1.DHCPReservationSpec{ManagedSpec: opts.managed(), MAC: mac, IP: ip, Name: str(o, "name")}
+	if boolean(o, "noted") {
+		spec.Note = str(o, "note")
+	}
+	if rec := str(o, "local_dns_record"); boolean(o, "local_dns_record_enabled") && rec != "" {
+		if !dnsRecordRe.MatchString(rec) {
+			return nil, fmt.Sprintf("local DNS record %q is not a hostname", rec)
+		}
+		spec.LocalDNSRecord = rec
+	}
+	label := clientLabel(o)
+	if label == str(o, "hostname") && spec.Name == "" {
+		// Hostnames repeat ("Mac", "raspberry"); suffix the MAC's last bytes.
+		label = label + "-" + strings.ReplaceAll(mac[9:], ":", "")
+	}
+	d := &unifiv1alpha1.DHCPReservation{ObjectMeta: opts.meta(used.take(label, "client")), Spec: spec}
+	d.SetGroupVersionKind(unifiv1alpha1.GroupVersion.WithKind("DHCPReservation"))
+	return d, ""
+}
+
 // roundTrip runs every exported resource through the operator's Desired()
 // against the live object and records what Manage mode would change.
-func roundTrip(ctx context.Context, uc *unifi.Client, res *Result, nets, wlans, pfwds []unifi.Object) error {
+func roundTrip(ctx context.Context, uc *unifi.Client, res *Result, nets, wlans, pfwds, clients []unifi.Object) error {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = unifiv1alpha1.AddToScheme(scheme)
@@ -348,7 +411,12 @@ func roundTrip(ctx context.Context, uc *unifi.Client, res *Result, nets, wlans, 
 	}); err != nil {
 		return err
 	}
-	return check(res.PortForwards, byID(pfwds), func(o client.Object) (*controller.Desired, error) {
+	if err := check(res.PortForwards, byID(pfwds), func(o client.Object) (*controller.Desired, error) {
 		return controller.PortForwardKind{}.Desired(ctx, kube, uc, o.(*unifiv1alpha1.PortForward))
+	}); err != nil {
+		return err
+	}
+	return check(res.Reservations, byID(clients), func(o client.Object) (*controller.Desired, error) {
+		return controller.DHCPReservationKind{}.Desired(ctx, kube, uc, o.(*unifiv1alpha1.DHCPReservation))
 	})
 }

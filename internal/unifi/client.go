@@ -351,15 +351,53 @@ func (c *Client) APGroups(ctx context.Context) ([]Object, error) {
 
 // FindByName returns the objects in a collection with the given name.
 func (c *Client) FindByName(ctx context.Context, collection, name string) ([]Object, error) {
+	return c.FindBy(ctx, collection, "name", name)
+}
+
+// FindBy returns the objects in a collection whose string field equals value.
+// MAC addresses are compared case-insensitively.
+func (c *Client) FindBy(ctx context.Context, collection, field, value string) ([]Object, error) {
 	all, err := c.List(ctx, collection)
 	if err != nil {
 		return nil, err
 	}
 	var out []Object
 	for _, o := range all {
-		if o.Name() == name {
+		v, _ := o[field].(string)
+		if v == value || (field == "mac" && strings.EqualFold(v, value)) {
 			out = append(out, o)
 		}
 	}
 	return out, nil
+}
+
+// CreateClientRecord creates a client record (collection "user"). UniFi does
+// not accept POST on rest/user; new clients go through group/user instead.
+func (c *Client) CreateClientRecord(ctx context.Context, obj Object) (Object, error) {
+	body := map[string]any{"objects": []map[string]any{{"data": obj}}}
+	var resp struct {
+		envelope
+		Data []struct {
+			Meta struct {
+				RC  string `json:"rc"`
+				Msg string `json:"msg"`
+			} `json:"meta"`
+			Data []Object `json:"data"`
+		} `json:"data"`
+	}
+	path := c.sitePath("/group/user")
+	if err := c.do(ctx, http.MethodPost, path, body, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Meta.RC != "" && resp.Meta.RC != "ok" {
+		return nil, &APIError{StatusCode: http.StatusOK, Code: resp.Meta.RC, Message: resp.Meta.Msg, Method: http.MethodPost, Path: path}
+	}
+	if len(resp.Data) == 0 || len(resp.Data[0].Data) == 0 {
+		msg := "no object returned"
+		if len(resp.Data) > 0 && resp.Data[0].Meta.Msg != "" {
+			msg = resp.Data[0].Meta.Msg
+		}
+		return nil, &APIError{StatusCode: http.StatusOK, Code: "error", Message: msg, Method: http.MethodPost, Path: path}
+	}
+	return resp.Data[0].Data[0], nil
 }

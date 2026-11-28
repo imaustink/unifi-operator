@@ -6,6 +6,7 @@ resources:
 - bases/unifi.imaustink.github.io_portforwards.yaml
 - bases/unifi.imaustink.github.io_wirelessnetworks.yaml
 - bases/unifi.imaustink.github.io_networks.yaml
+- bases/unifi.imaustink.github.io_dhcpreservations.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

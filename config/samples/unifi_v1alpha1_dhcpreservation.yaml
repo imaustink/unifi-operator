@@ -1,0 +1,12 @@
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: DHCPReservation
+metadata:
+  name: nas
+spec:
+  controllerRef:
+    name: home
+  mac: "aa:bb:cc:dd:ee:01"   # matched to the existing UniFi client by MAC
+  ip: 192.168.1.50
+  name: NAS                  # optional: client alias in UniFi
+  localDNSRecord: nas        # optional: local DNS record on the gateway
+  # deletionPolicy: Delete removes the reservation, never the client record

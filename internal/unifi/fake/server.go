@@ -196,6 +196,8 @@ func fail(w http.ResponseWriter, msg string) {
 	writeJSON(w, http.StatusBadRequest, map[string]any{"meta": map[string]any{"rc": "error", "msg": msg}, "data": []any{}})
 }
 
+const apiPrefix = "api"
+
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -218,9 +220,13 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case len(parts) == 5 && parts[0] == "v2" && parts[4] == "apgroups": // /v2/api/site/{site}/apgroups
 		writeJSON(w, http.StatusOK, s.apGroups)
-	case len(parts) == 5 && parts[0] == "api" && parts[3] == "stat" && parts[4] == "sysinfo": // /api/s/{site}/stat/sysinfo
+	case len(parts) == 5 && parts[0] == apiPrefix && parts[3] == "stat" && parts[4] == "sysinfo": // /api/s/{site}/stat/sysinfo
 		s.ok(w, map[string]any{"version": "9.5.21", "name": "fake-console"})
-	case (len(parts) == 5 || len(parts) == 6) && parts[0] == "api" && parts[1] == "s" && parts[3] == "rest":
+	case len(parts) == 5 && parts[0] == apiPrefix && parts[3] == "group" && parts[4] == "user" && r.Method == http.MethodPost:
+		// /api/s/{site}/group/user: how client records are created.
+		s.Requests["POST group/user"]++
+		s.handleCreateClients(w, r)
+	case (len(parts) == 5 || len(parts) == 6) && parts[0] == apiPrefix && parts[1] == "s" && parts[3] == "rest":
 		// /api/s/{site}/rest/{collection}[/{id}]
 		if parts[2] != "default" {
 			fail(w, "api.err.NoSiteContext")
@@ -260,6 +266,11 @@ func (s *Server) handleREST(w http.ResponseWriter, r *http.Request, collection, 
 			return
 		}
 		delete(obj, "_id")
+		if collection == "user" {
+			// Client records can't be created through rest/user, only group/user.
+			fail(w, "api.err.NotSupported")
+			return
+		}
 		if collection == "wlanconf" && obj["ap_group_ids"] == nil {
 			// Real controllers (7.x+) reject WLANs that are not bound to an AP group.
 			fail(w, "api.err.ApGroupMissing")
@@ -283,4 +294,36 @@ func (s *Server) handleREST(w http.ResponseWriter, r *http.Request, collection, 
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+// handleCreateClients implements POST group/user: {"objects":[{"data":{...}}]}.
+func (s *Server) handleCreateClients(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Objects []struct {
+			Data map[string]any `json:"data"`
+		} `json:"objects"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Objects) == 0 {
+		fail(w, "api.err.InvalidPayload")
+		return
+	}
+	results := make([]map[string]any, 0, len(body.Objects))
+	for _, o := range body.Objects {
+		mac, _ := o.Data["mac"].(string)
+		used := false
+		for _, existing := range s.collections["user"] {
+			if m, _ := existing["mac"].(string); strings.EqualFold(m, mac) {
+				used = true
+			}
+		}
+		if mac == "" || used {
+			results = append(results, map[string]any{"meta": map[string]any{"rc": "error", "msg": "api.err.MacUsed"}, "data": []any{}})
+			continue
+		}
+		obj := maps.Clone(o.Data)
+		delete(obj, "_id")
+		id := s.insert("user", obj)
+		results = append(results, map[string]any{"meta": map[string]any{"rc": "ok"}, "data": []any{maps.Clone(s.collections["user"][id])}})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"meta": map[string]any{"rc": "ok"}, "data": results})
 }

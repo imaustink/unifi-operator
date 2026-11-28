@@ -194,6 +194,10 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "wirelessnetwork")
 		os.Exit(1)
 	}
+	if err := controller.NewDHCPReservationReconciler(mgr.GetClient()).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "dhcpreservation")
+		os.Exit(1)
+	}
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

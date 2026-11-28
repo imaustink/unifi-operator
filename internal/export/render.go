@@ -18,8 +18,9 @@ func (r *Result) Summary() []string {
 			pending++
 		}
 	}
-	lines := []string{fmt.Sprintf("networks: %d, WiFi networks: %d, port forwards: %d, skipped: %d, would change: %d",
-		len(r.Networks), len(r.WiFi), len(r.PortForwards), len(r.Skipped), pending)}
+	lines := []string{fmt.Sprintf(
+		"networks: %d, WiFi networks: %d, port forwards: %d, DHCP reservations: %d, skipped: %d, would change: %d",
+		len(r.Networks), len(r.WiFi), len(r.PortForwards), len(r.Reservations), len(r.Skipped), pending)}
 	if len(r.Skipped) > 0 {
 		lines = append(lines, "skipped (not representable yet, left untouched):")
 		for _, s := range r.Skipped {
@@ -42,7 +43,8 @@ func (r *Result) all() []Item {
 	var all []Item
 	all = append(all, r.Networks...)
 	all = append(all, r.WiFi...)
-	return append(all, r.PortForwards...)
+	all = append(all, r.PortForwards...)
+	return append(all, r.Reservations...)
 }
 
 // YAML renders every exported resource as a multi-document stream. The summary

@@ -63,7 +63,7 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 	kube := fakeclient.NewClientBuilder().WithScheme(scheme).
 		WithObjects(objs...).
 		WithStatusSubresource(&unifiv1alpha1.UnifiController{}, &unifiv1alpha1.PortForward{},
-			&unifiv1alpha1.Network{}, &unifiv1alpha1.WirelessNetwork{}).
+			&unifiv1alpha1.Network{}, &unifiv1alpha1.WirelessNetwork{}, &unifiv1alpha1.DHCPReservation{}).
 		Build()
 	return &env{t: t, ctx: context.Background(), kube: kube, api: api}
 }

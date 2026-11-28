@@ -74,6 +74,33 @@ type Kind[T unifiv1alpha1.Managed] interface {
 	Watches() map[string]client.Object
 }
 
+// Identifier is implemented by kinds whose UniFi objects are matched by a
+// field other than "name" (e.g. client records by "mac").
+type Identifier interface {
+	Identity(d *Desired) (field, value string)
+}
+
+// Creator is implemented by kinds whose objects are not created with
+// POST rest/<collection>.
+type Creator interface {
+	Create(ctx context.Context, uc *unifi.Client, obj unifi.Object) (unifi.Object, error)
+}
+
+// Releaser is implemented by kinds whose UniFi objects must outlive the
+// resource: on deletion, Release's fields are written to the object instead
+// of deleting it.
+type Releaser[T unifiv1alpha1.Managed] interface {
+	Release(obj T) unifi.Object
+}
+
+// identity returns the field and value that bind a resource to its UniFi object.
+func (r *ManagedReconciler[T]) identity(d *Desired) (string, string) {
+	if id, ok := any(r.Kind).(Identifier); ok {
+		return id.Identity(d)
+	}
+	return "name", d.Fields.Name()
+}
+
 // SpecError is a non-API failure computing the desired state.
 type SpecError struct {
 	Reason  string
@@ -141,11 +168,11 @@ func (r *ManagedReconciler[T]) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 		return r.fail(ctx, obj, unifiv1alpha1.ReasonAPIError, err, retryShort)
 	}
-	name := desired.Fields.Name()
+	field, name := r.identity(desired)
 	secretHash := hashObject(desired.Secrets)
 	collection := r.Kind.Collection()
 
-	current, reason, err := r.locate(ctx, obj, conn, name)
+	current, reason, err := r.locate(ctx, obj, conn, field, name)
 	if err != nil {
 		after := retryShort
 		if reason == unifiv1alpha1.ReasonAmbiguous {
@@ -164,7 +191,13 @@ func (r *ManagedReconciler[T]) Reconcile(ctx context.Context, req ctrl.Request) 
 		return r.fail(ctx, obj, unifiv1alpha1.ReasonInvalidSpec, desired.CreateError, 0)
 	}
 	if current == nil {
-		created, err := conn.Client.Create(ctx, collection, unifi.Merge(desired.CreateOnly, desired.Fields, desired.Secrets))
+		create := conn.Client.Create
+		if c, ok := any(r.Kind).(Creator); ok {
+			create = func(ctx context.Context, _ string, o unifi.Object) (unifi.Object, error) {
+				return c.Create(ctx, conn.Client, o)
+			}
+		}
+		created, err := create(ctx, collection, unifi.Merge(desired.CreateOnly, desired.Fields, desired.Secrets))
 		if err != nil {
 			return r.fail(ctx, obj, unifiv1alpha1.ReasonAPIError, err, retryShort)
 		}
@@ -212,19 +245,43 @@ func (r *ManagedReconciler[T]) finalize(ctx context.Context, obj T, conn *Connec
 			}
 			// The UnifiController itself was deleted: nothing we can reach, don't block forever.
 			log.Info("UnifiController is gone, orphaning UniFi object", "id", status.ID)
-		} else if err := conn.Client.Delete(ctx, r.Kind.Collection(), status.ID); err != nil {
+		} else if err := r.remove(ctx, obj, conn); err != nil {
 			return r.fail(ctx, obj, unifiv1alpha1.ReasonAPIError, err, retryShort)
-		} else {
-			log.Info("deleted UniFi object", "collection", r.Kind.Collection(), "id", status.ID)
 		}
 	}
 	controllerutil.RemoveFinalizer(obj, Finalizer)
 	return ctrl.Result{}, r.Update(ctx, obj)
 }
 
-// locate finds the UniFi object this resource is bound to, or adopts one by
-// name. It returns nil when none exists. On error, reason is the condition reason.
-func (r *ManagedReconciler[T]) locate(ctx context.Context, obj T, conn *Connection, name string) (
+// remove deletes the UniFi object, or releases it for kinds that implement Releaser.
+func (r *ManagedReconciler[T]) remove(ctx context.Context, obj T, conn *Connection) error {
+	log := logf.FromContext(ctx)
+	collection, id := r.Kind.Collection(), obj.GetManagedStatus().ID
+	rel, ok := any(r.Kind).(Releaser[T])
+	if !ok {
+		if err := conn.Client.Delete(ctx, collection, id); err != nil {
+			return err
+		}
+		log.Info("deleted UniFi object", "collection", collection, "id", id)
+		return nil
+	}
+	current, err := conn.Client.Get(ctx, collection, id)
+	if unifi.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if _, err := conn.Client.Update(ctx, collection, id, unifi.Merge(current, rel.Release(obj))); err != nil {
+		return err
+	}
+	log.Info("released UniFi object", "collection", collection, "id", id)
+	return nil
+}
+
+// locate finds the UniFi object this resource is bound to, or adopts one whose
+// field (normally "name") equals name. It returns nil when none exists. On
+// error, reason is the condition reason.
+func (r *ManagedReconciler[T]) locate(ctx context.Context, obj T, conn *Connection, field, name string) (
 	unifi.Object, string, error) {
 	log := logf.FromContext(ctx)
 	status := obj.GetManagedStatus()
@@ -241,7 +298,7 @@ func (r *ManagedReconciler[T]) locate(ctx context.Context, obj T, conn *Connecti
 			return nil, unifiv1alpha1.ReasonAPIError, err
 		}
 	}
-	matches, err := conn.Client.FindByName(ctx, collection, name)
+	matches, err := conn.Client.FindBy(ctx, collection, field, name)
 	if err != nil {
 		return nil, unifiv1alpha1.ReasonAPIError, err
 	}
@@ -254,7 +311,7 @@ func (r *ManagedReconciler[T]) locate(ctx context.Context, obj T, conn *Connecti
 		return matches[0], "", nil
 	default:
 		return nil, unifiv1alpha1.ReasonAmbiguous,
-			fmt.Errorf("%d %s objects are named %q; rename or delete the duplicates", len(matches), collection, name)
+			fmt.Errorf("%d %s objects have %s %q; rename or delete the duplicates", len(matches), collection, field, name)
 	}
 }
 
@@ -267,7 +324,7 @@ func (r *ManagedReconciler[T]) observe(ctx context.Context, obj T, conn *Connect
 	if current == nil {
 		status.PendingChanges = []string{"(create)"}
 		cond.Status, cond.Reason = metav1.ConditionFalse, unifiv1alpha1.ReasonNotFound
-		cond.Message = fmt.Sprintf("no %s named %q on the controller; Manage mode would create it", collection, name)
+		cond.Message = fmt.Sprintf("no %s matching %q on the controller; Manage mode would create it", collection, name)
 	} else {
 		// Secrets the API doesn't return can't be compared, so only report
 		// secret fields the controller actually exposes.

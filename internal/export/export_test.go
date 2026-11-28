@@ -60,6 +60,18 @@ func realistic(s *fake.Server) {
 		"pfwd_interface": "both", "log": true})
 	s.Seed("portforward", map[string]any{"name": "Odd", "proto": "tcp", "dst_port": "22", "fwd": "192.168.1.2",
 		"pfwd_interface": "wan3"})
+	// Clients, shaped like a real UDM's rest/user: stale network ids, repeated
+	// hostnames, notes, and plenty of unreserved clients.
+	s.Seed("user", map[string]any{"_id": "c-kube0", "mac": "D8:3A:DD:D9:C9:0A", "name": "kube0", "hostname": "kube0",
+		"use_fixedip": true, "fixed_ip": "192.168.1.59", "network_id": "5ed7f1c9dadce4025f39ca13", "note": "Pi 5",
+		"noted": true, "local_dns_record_enabled": false, "local_dns_record": "", "last_seen": float64(1)})
+	s.Seed("user", map[string]any{"_id": "c-mac1", "mac": "a2:85:3d:9e:09:00", "hostname": "Mac",
+		"use_fixedip": true, "fixed_ip": "192.168.1.83", "local_dns_record_enabled": true, "local_dns_record": "laptop"})
+	s.Seed("user", map[string]any{"_id": "c-mac2", "mac": "ba:12:7b:42:f8:cf", "hostname": "Mac",
+		"use_fixedip": true, "fixed_ip": "192.168.1.44"})
+	s.Seed("user", map[string]any{"_id": "c-phone", "mac": "11:22:33:44:55:66", "name": "Phone", "use_fixedip": false})
+	s.Seed("user", map[string]any{"_id": "c-bad", "mac": "11:22:33:44:55:77", "name": "Bad", "use_fixedip": true,
+		"fixed_ip": ""})
 }
 
 func TestExportRoundTripsThroughObserveMode(t *testing.T) {
@@ -75,11 +87,13 @@ func TestExportRoundTripsThroughObserveMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Networks) != 2 || len(res.WiFi) != 2 || len(res.PortForwards) != 2 || len(res.Skipped) != 4 {
-		t.Fatalf("counts: nets=%d wifi=%d pf=%d skipped=%v", len(res.Networks), len(res.WiFi),
-			len(res.PortForwards), res.Skipped)
+	if len(res.Networks) != 2 || len(res.WiFi) != 2 || len(res.PortForwards) != 2 || len(res.Reservations) != 3 ||
+		len(res.Skipped) != 5 {
+		t.Fatalf("counts: nets=%d wifi=%d pf=%d resv=%d skipped=%v", len(res.Networks), len(res.WiFi),
+			len(res.PortForwards), len(res.Reservations), res.Skipped)
 	}
-	for _, it := range append(append(append([]export.Item{}, res.Networks...), res.WiFi...), res.PortForwards...) {
+	for _, it := range append(append(append(append([]export.Item{}, res.Networks...), res.WiFi...), res.PortForwards...),
+		res.Reservations...) {
 		if len(it.Pending) != 0 {
 			t.Errorf("%s does not round-trip: %v", it.Object.GetName(), it.Pending)
 		}
@@ -90,7 +104,8 @@ func TestExportRoundTripsThroughObserveMode(t *testing.T) {
 	}
 	for _, want := range []string{`wlanconf "Corp": security "wpaeap"`, `networkconf "Internet 1"`,
 		`portforward "Odd": WAN interface "wan3"`, "name: plex-remote", "networkRef:", "name: Plex (remote)",
-		"mode: Observe", "deletionPolicy: Orphan"} {
+		"mode: Observe", "deletionPolicy: Orphan", "name: mac-9e0900", "name: mac-42f8cf", "mac: d8:3a:dd:d9:c9:0a",
+		"note: Pi 5", "localDNSRecord: laptop", `user "Bad": fixed IP ""`, "DHCP reservations: 3"} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("output is missing %q", want)
 		}
@@ -129,7 +144,8 @@ func TestExportRoundTripsThroughObserveMode(t *testing.T) {
 		objs = append(objs, typed.(client.Object))
 	}
 	kube := fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
-		WithStatusSubresource(&unifiv1alpha1.Network{}, &unifiv1alpha1.WirelessNetwork{}, &unifiv1alpha1.PortForward{}).Build()
+		WithStatusSubresource(&unifiv1alpha1.Network{}, &unifiv1alpha1.WirelessNetwork{}, &unifiv1alpha1.PortForward{},
+			&unifiv1alpha1.DHCPReservation{}).Build()
 
 	type rec interface {
 		Reconcile(context.Context, ctrl.Request) (ctrl.Result, error)
@@ -152,7 +168,11 @@ func TestExportRoundTripsThroughObserveMode(t *testing.T) {
 	run(controller.NewNetworkReconciler(kube), res.Networks, func() unifiv1alpha1.Managed { return &unifiv1alpha1.Network{} })
 	run(controller.NewWirelessNetworkReconciler(kube), res.WiFi, func() unifiv1alpha1.Managed { return &unifiv1alpha1.WirelessNetwork{} })
 	run(controller.NewPortForwardReconciler(kube), res.PortForwards, func() unifiv1alpha1.Managed { return &unifiv1alpha1.PortForward{} })
-	for _, c := range []string{"networkconf", "wlanconf", "portforward"} {
+	run(controller.NewDHCPReservationReconciler(kube), res.Reservations, func() unifiv1alpha1.Managed { return &unifiv1alpha1.DHCPReservation{} })
+	if strings.Contains(string(out), "network_id") || strings.Contains(string(out), "networkName") {
+		t.Error("reservations must leave the (often stale) network unmanaged")
+	}
+	for _, c := range []string{"networkconf", "wlanconf", "portforward", "user", "group/user"} {
 		if n := api.Count("POST", c) + api.Count("PUT", c) + api.Count("DELETE", c); n != 0 {
 			t.Errorf("%s: %d writes during export/observe", c, n)
 		}
