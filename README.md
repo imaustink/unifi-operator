@@ -47,6 +47,17 @@ Chart values worth knowing: `metrics.enabled` / `metrics.serviceMonitor.enabled`
 `edit`/`view` roles access to the UniFi resources), `logLevel`, and `resources`.
 See [`charts/unifi-operator/values.yaml`](charts/unifi-operator/values.yaml).
 
+### With Argo CD (or Flux)
+
+Keep the `UnifiController` and every `Network`/`WirelessNetwork`/`PortForward`
+in a **separate application** from the chart, and leave
+`unifiController.enabled: false`. Argo CD validates custom resources against
+the CRD already in the cluster, both in its server-side diff and in the sync
+dry-run (which it skips only for CRDs that don't exist yet). If a release adds
+a CRD field and a resource in the same app uses it, that app can't sync until
+the CRD is applied by hand. In separate apps, the chart's app updates the CRDs
+on its own and the resources' app recovers on its next comparison.
+
 ## How it behaves
 
 - **Owned fields only.** Each kind sets a specific set of UniFi fields. Every other field

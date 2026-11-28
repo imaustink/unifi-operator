@@ -39,6 +39,8 @@ rbac:
   aggregateToDefaultRoles: true
 
 # -- Optionally create a UnifiController (and its Secret) with the release.
+# With Argo CD, prefer managing it in a separate app (see the README): a CRD
+# change plus a resource using it in one app needs a manual CRD apply.
 unifiController:
   enabled: false
   name: home
