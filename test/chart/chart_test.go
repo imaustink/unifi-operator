@@ -55,7 +55,7 @@ func TestRender(t *testing.T) {
 		{
 			name: "defaults",
 			want: []string{"kind: Deployment", "--leader-elect",
-				"image: ghcr.io/imaustink/unifi-operator:0.5.1", "aggregate-to-edit"},
+				"image: ghcr.io/imaustink/unifi-operator:0.5.2", "aggregate-to-edit"},
 			notWant: []string{"kind: UnifiController", "kind: Service\n", "--metrics-bind-address"},
 		},
 		{

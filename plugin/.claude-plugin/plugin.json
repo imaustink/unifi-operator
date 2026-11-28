@@ -1,0 +1,19 @@
+{
+  "name": "unifi-operator",
+  "version": "0.5.2",
+  "description": "Bring an existing UniFi network under GitOps with unifi-operator: export, Observe, verify, Manage",
+  "author": {
+    "name": "imaustink",
+    "url": "https://github.com/imaustink"
+  },
+  "homepage": "https://github.com/imaustink/unifi-operator",
+  "repository": "https://github.com/imaustink/unifi-operator",
+  "license": "Apache-2.0",
+  "keywords": [
+    "unifi",
+    "kubernetes",
+    "gitops",
+    "argocd",
+    "homelab"
+  ]
+}

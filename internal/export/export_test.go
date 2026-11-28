@@ -119,6 +119,8 @@ func TestExportRoundTripsThroughObserveMode(t *testing.T) {
 	}
 	checkYAML(t, string(out))
 
+	checkFiles(t, res, len(all))
+
 	// Apply the YAML to a cluster and run the real reconcilers in Observe mode.
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
@@ -244,5 +246,27 @@ func checkYAML(t *testing.T, out string) {
 		if strings.Contains(out, secret) {
 			t.Errorf("export leaks %q", secret)
 		}
+	}
+}
+
+// checkFiles checks the --out-dir rendering: one file per kind, together
+// holding every resource.
+func checkFiles(t *testing.T, res *export.Result, want int) {
+	t.Helper()
+	files, err := res.Files([]string{"test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := 0
+	for _, name := range []string{"010-networks.yaml", "020-wifi.yaml", "030-port-forwards.yaml",
+		"040-dhcp-reservations.yaml", "050-devices.yaml", "060-site-settings.yaml", "070-objects.yaml"} {
+		f, ok := files[name]
+		if !ok || !strings.HasPrefix(string(f), "# test\n") {
+			t.Fatalf("missing or headerless %s", name)
+		}
+		docs += strings.Count(string(f), "\n---\n")
+	}
+	if len(files) != 7 || docs != want {
+		t.Fatalf("files=%d docs=%d, want 7 files and %d docs", len(files), docs, want)
 	}
 }

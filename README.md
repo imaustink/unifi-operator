@@ -69,7 +69,17 @@ on its own and the resources' app recovers on its next comparison.
 ## Bringing an existing network under GitOps
 
 Nothing has to be recreated. Export what's there, check it in Observe mode,
-then hand it over.
+then hand it over. **[docs/migrating-to-gitops.md](docs/migrating-to-gitops.md)** is the
+full walkthrough (Argo CD layout, backups, secrets, verifying, WAN, rebuilding a console,
+troubleshooting); this is the short version.
+
+With Claude Code, the `unifi-gitops` skill walks through it with you in your GitOps repo:
+
+```
+/plugin install unifi-operator --marketplace imaustink/unifi-operator
+```
+
+then ask Claude to bring your UniFi network under GitOps (or run `/unifi-operator:unifi-gitops`).
 
 1. **Export.** `unifi-export` ships in the operator image. It only reads, and
    uses the same Secret as the operator:
@@ -102,6 +112,11 @@ then hand it over.
 
    The tool runs each resource back through the operator's own logic and
    lists any field Manage mode would change.
+
+   Run it from a workstation instead with `--out-dir <dir>` to get one file per
+   kind (`010-networks.yaml` ... `070-objects.yaml`) and the summary on stderr:
+   `go run github.com/imaustink/unifi-operator/cmd/unifi-export@latest --url https://192.168.1.1 --insecure --out-dir unifi/`
+   (credentials from `UNIFI_USERNAME`/`UNIFI_PASSWORD` or `UNIFI_API_KEY`).
 
 2. **Observe.** Apply or commit the file. In Observe mode the operator binds to
    each object and reports, without writing anything:

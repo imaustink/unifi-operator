@@ -67,11 +67,45 @@ func (r *Result) all() []Item {
 // and each resource's round-trip result are YAML comments, so the output can
 // be applied or committed as is.
 func (r *Result) YAML(header []string) ([]byte, error) {
+	return render(append(header, r.Summary()...), r.all())
+}
+
+// Files renders the export as one file per kind, numbered in the order they
+// depend on each other (WiFi references networks), for a GitOps directory.
+// Kinds with nothing exported get no file.
+func (r *Result) Files(header []string) (map[string][]byte, error) {
+	groups := []struct {
+		name  string
+		items []Item
+	}{
+		{"010-networks.yaml", r.Networks},
+		{"020-wifi.yaml", r.WiFi},
+		{"030-port-forwards.yaml", r.PortForwards},
+		{"040-dhcp-reservations.yaml", r.Reservations},
+		{"050-devices.yaml", r.Devices},
+		{"060-site-settings.yaml", r.Settings},
+		{"070-objects.yaml", r.Objects},
+	}
+	files := map[string][]byte{}
+	for _, g := range groups {
+		if len(g.items) == 0 {
+			continue
+		}
+		b, err := render(header, g.items)
+		if err != nil {
+			return nil, err
+		}
+		files[g.name] = b
+	}
+	return files, nil
+}
+
+func render(header []string, items []Item) ([]byte, error) {
 	var buf bytes.Buffer
-	for _, l := range append(header, r.Summary()...) {
+	for _, l := range header {
 		fmt.Fprintf(&buf, "# %s\n", l)
 	}
-	for _, it := range r.all() {
+	for _, it := range items {
 		doc, err := clean(it)
 		if err != nil {
 			return nil, err

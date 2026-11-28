@@ -18,6 +18,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	unifiv1alpha1 "github.com/imaustink/unifi-operator/api/v1alpha1"
@@ -34,6 +37,8 @@ func main() {
 	ref := flag.String("controller", "home", "UnifiController the resources reference")
 	mode := flag.String("mode", string(unifiv1alpha1.ModeObserve), "mode for generated resources: Observe or Manage")
 	policy := flag.String("deletion-policy", string(unifiv1alpha1.DeletionPolicyOrphan), "Orphan or Delete")
+	outDir := flag.String("out-dir", "",
+		"write one file per kind (010-networks.yaml ... 070-objects.yaml) into this directory instead of stdout")
 	flag.Parse()
 
 	if *url == "" {
@@ -61,14 +66,45 @@ func main() {
 	if err != nil {
 		fail(err.Error())
 	}
-	out, err := res.YAML([]string{
+	header := []string{
 		fmt.Sprintf("Exported by unifi-export from %s (site %s) at %s.", *url, *site, time.Now().UTC().Format(time.RFC3339)),
 		fmt.Sprintf("mode: %s, deletionPolicy: %s. Secrets (passwords, keys, tokens) are never exported.", *mode, *policy),
-	})
+	}
+	if *outDir != "" {
+		writeFiles(res, header, *outDir)
+		return
+	}
+	out, err := res.YAML(header)
 	if err != nil {
 		fail(err.Error())
 	}
 	_, _ = os.Stdout.Write(out)
+}
+
+// writeFiles writes one file per kind and prints the summary to stderr.
+func writeFiles(res *export.Result, header []string, dir string) {
+	files, err := res.Files(header)
+	if err != nil {
+		fail(err.Error())
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		fail(err.Error())
+	}
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		//nolint:gosec // manifests, not secrets
+		if err := os.WriteFile(filepath.Join(dir, name), files[name], 0o644); err != nil {
+			fail(err.Error())
+		}
+	}
+	for _, l := range res.Summary() {
+		fmt.Fprintln(os.Stderr, l)
+	}
+	fmt.Fprintf(os.Stderr, "wrote %s to %s\n", strings.Join(names, ", "), dir)
 }
 
 func fail(msg string) {

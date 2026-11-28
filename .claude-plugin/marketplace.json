@@ -1,0 +1,12 @@
+{
+  "name": "unifi-operator",
+  "owner": { "name": "imaustink" },
+  "description": "Claude Code tooling for unifi-operator",
+  "plugins": [
+    {
+      "name": "unifi-operator",
+      "source": "./plugin",
+      "description": "Bring an existing UniFi network under GitOps with unifi-operator: export, Observe, verify, Manage"
+    }
+  ]
+}
