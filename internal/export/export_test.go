@@ -162,6 +162,12 @@ func TestExportRoundTripsThroughObserveMode(t *testing.T) {
 func TestExportReportsFieldsThatWouldChange(t *testing.T) {
 	api := fake.NewServer("k")
 	defer api.Close()
+	// Seen on a UDM Pro running Network 11: a VLAN network without
+	// internet_access_enabled. It must round-trip without being added.
+	api.Seed("networkconf", map[string]any{"_id": "net-lab", "name": "HomeLab", "purpose": "corporate",
+		"enabled": true, "networkgroup": "LAN", "vlan_enabled": true, "vlan": float64(2),
+		"ip_subnet": "192.168.4.1/24", "dhcpd_enabled": true, "dhcpd_start": "192.168.4.6",
+		"dhcpd_stop": "192.168.4.254", "dhcpd_dns_enabled": false})
 	// pmf_mode "optional" with plain WPA2 is something the CRD can't express:
 	// Manage mode would set it to "disabled", and the export must say so.
 	api.Seed("wlanconf", map[string]any{"name": "Legacy", "enabled": true, "security": "wpapsk", "wpa_mode": "wpa2",
@@ -172,6 +178,12 @@ func TestExportReportsFieldsThatWouldChange(t *testing.T) {
 		Mode: unifiv1alpha1.ModeObserve, DeletionPolicy: unifiv1alpha1.DeletionPolicyOrphan})
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, n := range res.Networks {
+		// (The fake's built-in "Default" is a bare fixture; only HomeLab is realistic here.)
+		if n.ID == "net-lab" && len(n.Pending) != 0 {
+			t.Errorf("HomeLab should round-trip without internet_access_enabled, would change %v", n.Pending)
+		}
 	}
 	if len(res.WiFi) != 1 || strings.Join(res.WiFi[0].Pending, ",") != "pmf_mode" {
 		t.Fatalf("expected pmf_mode to be reported, got %+v", res.WiFi)

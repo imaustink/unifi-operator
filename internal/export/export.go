@@ -189,8 +189,8 @@ func toNetwork(o unifi.Object, opts Options, used names) (*unifiv1alpha1.Network
 		spec.NetworkGroup = g
 	}
 	spec.IGMPSnooping = boolean(o, "igmp_snooping")
-	if v, ok := o["internet_access_enabled"].(bool); ok && !v {
-		spec.InternetAccess = ptr(false)
+	if v, ok := o["internet_access_enabled"].(bool); ok {
+		spec.InternetAccess = ptr(v)
 	}
 	if purpose != "vlan-only" {
 		spec.Subnet = str(o, "ip_subnet")

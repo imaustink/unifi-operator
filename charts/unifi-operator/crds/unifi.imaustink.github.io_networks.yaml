@@ -115,9 +115,9 @@ spec:
                 description: igmpSnooping enables IGMP snooping.
                 type: boolean
               internetAccess:
-                default: true
-                description: internetAccess allows clients on this network to reach
-                  the internet.
+                description: |-
+                  internetAccess allows clients on this network to reach the internet.
+                  Unset leaves the setting as it is in UniFi (unmanaged).
                 type: boolean
               mode:
                 default: Manage

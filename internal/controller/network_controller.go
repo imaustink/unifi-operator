@@ -34,16 +34,19 @@ func (NetworkKind) Desired(_ context.Context, _ client.Client, _ *unifi.Client, 
 	s := n.Spec
 	purpose := or(s.Purpose, "corporate")
 	f := unifi.Object{
-		"name":                    or(s.Name, n.Name),
-		"purpose":                 purpose,
-		"enabled":                 true,
-		"networkgroup":            or(s.NetworkGroup, "LAN"),
-		"igmp_snooping":           s.IGMPSnooping,
-		"internet_access_enabled": defaultTrue(s.InternetAccess),
-		"vlan_enabled":            s.VLAN != nil,
+		"name":          or(s.Name, n.Name),
+		"purpose":       purpose,
+		"enabled":       true,
+		"networkgroup":  or(s.NetworkGroup, "LAN"),
+		"igmp_snooping": s.IGMPSnooping,
+		"vlan_enabled":  s.VLAN != nil,
 	}
 	if s.VLAN != nil {
 		f["vlan"] = *s.VLAN
+	}
+	// Only managed when set: some networks (e.g. on Network 11) don't carry it.
+	if s.InternetAccess != nil {
+		f["internet_access_enabled"] = *s.InternetAccess
 	}
 	if purpose == "vlan-only" {
 		if s.VLAN == nil {

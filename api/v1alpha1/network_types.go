@@ -75,7 +75,7 @@ type NetworkSpec struct {
 	IGMPSnooping bool `json:"igmpSnooping,omitempty"`
 
 	// internetAccess allows clients on this network to reach the internet.
-	// +kubebuilder:default=true
+	// Unset leaves the setting as it is in UniFi (unmanaged).
 	// +optional
 	InternetAccess *bool `json:"internetAccess,omitempty"`
 }
