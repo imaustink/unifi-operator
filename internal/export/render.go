@@ -19,10 +19,10 @@ func (r *Result) Summary() []string {
 		}
 	}
 	lines := []string{fmt.Sprintf(
-		"networks: %d, WiFi networks: %d, port forwards: %d, DHCP reservations: %d, devices: %d, settings: %d, "+
-			"other objects: %d, skipped: %d, would change: %d",
-		len(r.Networks), len(r.WiFi), len(r.PortForwards), len(r.Reservations), len(r.Devices), len(r.Settings),
-		len(r.Objects), len(r.Skipped), pending)}
+		"networks: %d, WiFi networks: %d, port forwards: %d, NAT rules: %d, DHCP reservations: %d, devices: %d, "+
+			"settings: %d, other objects: %d, skipped: %d, would change: %d",
+		len(r.Networks), len(r.WiFi), len(r.PortForwards), len(r.NATRules), len(r.Reservations), len(r.Devices),
+		len(r.Settings), len(r.Objects), len(r.Skipped), pending)}
 	if len(r.Skipped) > 0 {
 		lines = append(lines, "skipped (left untouched):")
 		for _, s := range r.Skipped {
@@ -57,6 +57,7 @@ func (r *Result) all() []Item {
 	all = append(all, r.Networks...)
 	all = append(all, r.WiFi...)
 	all = append(all, r.PortForwards...)
+	all = append(all, r.NATRules...)
 	all = append(all, r.Reservations...)
 	all = append(all, r.Devices...)
 	all = append(all, r.Settings...)
@@ -81,6 +82,7 @@ func (r *Result) Files(header []string) (map[string][]byte, error) {
 		{"010-networks.yaml", r.Networks},
 		{"020-wifi.yaml", r.WiFi},
 		{"030-port-forwards.yaml", r.PortForwards},
+		{"035-nat-rules.yaml", r.NATRules},
 		{"040-dhcp-reservations.yaml", r.Reservations},
 		{"050-devices.yaml", r.Devices},
 		{"060-site-settings.yaml", r.Settings},

@@ -17,6 +17,7 @@ rules:
   resources:
   - devices
   - dhcpreservations
+  - natrules
   - networks
   - portforwards
   - sitesettings
@@ -33,6 +34,7 @@ rules:
   resources:
   - devices/finalizers
   - dhcpreservations/finalizers
+  - natrules/finalizers
   - networks/finalizers
   - portforwards/finalizers
   - sitesettings/finalizers
@@ -45,6 +47,7 @@ rules:
   resources:
   - devices/status
   - dhcpreservations/status
+  - natrules/status
   - networks/status
   - portforwards/status
   - sitesettings/status

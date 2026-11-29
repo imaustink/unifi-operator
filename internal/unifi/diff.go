@@ -147,6 +147,29 @@ func MergeKeyed(base Object, keys ListKeys, overlays ...Object) Object {
 	return out
 }
 
+// MergeObjects merges the object-valued fields named in fields key by key:
+// for each, the result holds current's keys with merged's on top, so keys the
+// controller adds to a nested object (and the operator doesn't set) survive an
+// update. merged is the shallow merge of current and the desired fields.
+func MergeObjects(current, merged Object, fields []string) Object {
+	if len(fields) == 0 {
+		return merged
+	}
+	cur := Normalize(current)
+	out := maps.Clone(merged)
+	for _, f := range fields {
+		c, cok := cur[f].(map[string]any)
+		m, mok := out[f].(map[string]any)
+		if !cok || !mok {
+			continue
+		}
+		n := maps.Clone(c)
+		maps.Copy(n, m)
+		out[f] = n
+	}
+	return out
+}
+
 func elems(v any) []map[string]any {
 	l, _ := v.([]any)
 	out := make([]map[string]any, 0, len(l))

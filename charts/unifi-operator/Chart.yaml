@@ -2,8 +2,8 @@ apiVersion: v2
 name: unifi-operator
 description: Manage UniFi networks, WiFi and port forwards declaratively from Kubernetes.
 type: application
-version: 0.5.2
-appVersion: "0.5.2"
+version: 0.6.0
+appVersion: "0.6.0"
 kubeVersion: ">=1.30.0-0"
 home: https://github.com/imaustink/unifi-operator
 sources:

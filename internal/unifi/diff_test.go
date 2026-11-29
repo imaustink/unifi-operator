@@ -38,6 +38,23 @@ func TestMergeDoesNotMutate(t *testing.T) {
 	}
 }
 
+func TestMergeObjects(t *testing.T) {
+	current := Object{"f": map[string]any{"address": "10.0.0.0/8", "own": "keep"}, "flat": map[string]any{"a": 1}}
+	merged := Merge(current, Object{"f": map[string]any{"address": "192.168.1.0/24"}, "flat": map[string]any{"b": 2}})
+	got := MergeObjects(current, merged, []string{"f"})
+	f := got["f"].(map[string]any)
+	if f["address"] != "192.168.1.0/24" || f["own"] != "keep" {
+		t.Fatalf("nested merge: %v", f)
+	}
+	// Fields not listed keep the shallow behaviour.
+	if flat := got["flat"].(map[string]any); flat["a"] != nil || flat["b"] != 2 {
+		t.Fatalf("unlisted field should be replaced: %v", flat)
+	}
+	if c := current["f"].(map[string]any); c["address"] != "10.0.0.0/8" {
+		t.Fatal("current mutated")
+	}
+}
+
 func TestKeyedLists(t *testing.T) {
 	keys := ListKeys{"radio_table": "radio", "port_overrides": "port_idx"}
 	cur := Object{

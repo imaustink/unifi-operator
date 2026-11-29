@@ -10,6 +10,7 @@ resources:
 - bases/unifi.imaustink.github.io_devices.yaml
 - bases/unifi.imaustink.github.io_sitesettings.yaml
 - bases/unifi.imaustink.github.io_unifiobjects.yaml
+- bases/unifi.imaustink.github.io_natrules.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

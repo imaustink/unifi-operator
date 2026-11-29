@@ -186,6 +186,10 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "portforward")
 		os.Exit(1)
 	}
+	if err := controller.NewNATRuleReconciler(mgr.GetClient()).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "natrule")
+		os.Exit(1)
+	}
 	if err := controller.NewNetworkReconciler(mgr.GetClient()).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "network")
 		os.Exit(1)
