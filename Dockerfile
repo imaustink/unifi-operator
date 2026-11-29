@@ -1,5 +1,8 @@
 # Build the manager binary
-FROM golang:1.25 AS builder
+# The builder runs on the build host's platform and cross-compiles for
+# TARGETARCH (CGO_ENABLED=0), instead of running an emulated toolchain for
+# each target (QEMU made the arm64 build take ~15 minutes).
+FROM --platform=$BUILDPLATFORM golang:1.25 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
