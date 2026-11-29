@@ -139,6 +139,54 @@ func (s settingStore) Update(ctx context.Context, id string, full, _ Object) err
 }
 func (s settingStore) Delete(context.Context, string) error { return ErrUnsupported }
 
+// V2 returns the store for a collection of the v2 API
+// (/v2/api/site/<site>/<collection>), e.g. "nat". v2 endpoints answer with
+// bare JSON (no data/meta envelope), take the whole object on PUT, and have
+// no GET by id, so Get reads the list.
+func (c *Client) V2(collection string) Store { return v2Store{c, collection} }
+
+type v2Store struct {
+	c          *Client
+	collection string
+}
+
+func (s v2Store) path(id string) string {
+	p := "/v2/api/site/" + s.c.site + "/" + s.collection
+	if id != "" {
+		p += "/" + id
+	}
+	return p
+}
+
+func (s v2Store) Name() string { return "v2/" + s.collection }
+func (s v2Store) List(ctx context.Context) ([]Object, error) {
+	var out []Object
+	if err := s.c.do(ctx, http.MethodGet, s.path(""), nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+func (s v2Store) Get(ctx context.Context, id string) (Object, error) {
+	return getFromList(ctx, s, id)
+}
+func (s v2Store) Create(ctx context.Context, obj Object) (Object, error) {
+	var out Object
+	if err := s.c.do(ctx, http.MethodPost, s.path(""), obj, &out); err != nil {
+		return nil, err
+	}
+	if out.ID() == "" {
+		return nil, &APIError{StatusCode: http.StatusOK, Code: "error", Message: "no object returned",
+			Method: http.MethodPost, Path: s.path("")}
+	}
+	return out, nil
+}
+func (s v2Store) Update(ctx context.Context, id string, full, _ Object) error {
+	return s.c.do(ctx, http.MethodPut, s.path(id), full, nil)
+}
+func (s v2Store) Delete(ctx context.Context, id string) error {
+	return s.c.do(ctx, http.MethodDelete, s.path(id), nil, nil)
+}
+
 // AllSettings lists every site setting (one object per key).
 func (c *Client) AllSettings(ctx context.Context) ([]Object, error) { return c.List(ctx, "setting") }
 

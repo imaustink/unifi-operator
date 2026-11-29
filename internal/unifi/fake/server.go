@@ -224,6 +224,14 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case len(parts) == 5 && parts[0] == "v2" && parts[4] == "apgroups": // /v2/api/site/{site}/apgroups
 		writeJSON(w, http.StatusOK, s.apGroups)
+	case (len(parts) == 5 || len(parts) == 6) && parts[0] == "v2" && parts[4] == "nat":
+		// /v2/api/site/{site}/nat[/{id}]
+		id := ""
+		if len(parts) == 6 {
+			id = parts[5]
+		}
+		s.Requests[r.Method+" v2/nat"]++
+		s.handleV2(w, r, "v2/nat", id)
 	case s.handleExtra(w, r, parts):
 		// devices, settings and backups
 	case len(parts) == 5 && parts[0] == apiPrefix && parts[3] == "stat" && parts[4] == "sysinfo": // /api/s/{site}/stat/sysinfo
@@ -302,6 +310,62 @@ func (s *Server) handleREST(w http.ResponseWriter, r *http.Request, collection, 
 	case r.Method == http.MethodDelete && id != "":
 		delete(s.collections[k], id)
 		s.ok(w)
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+// handleV2 serves a v2 collection like Network 9: bare JSON, no GET by id,
+// PUT takes the whole object, and unknown ids are a 404. Like the real
+// controller, it adds keys of its own to NAT filters.
+func (s *Server) handleV2(w http.ResponseWriter, r *http.Request, k, id string) {
+	if id != "" {
+		if _, ok := s.collections[k][id]; !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"code": "api.err.ObjectNotFound", "message": "api.err.ObjectNotFound"})
+			return
+		}
+	}
+	decode := func() (map[string]any, bool) {
+		var obj map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&obj); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"code": "api.err.InvalidPayload", "message": err.Error()})
+			return nil, false
+		}
+		for _, f := range []string{"source_filter", "destination_filter"} {
+			if m, ok := obj[f].(map[string]any); ok {
+				if _, set := m["firewall_group_ids"]; !set {
+					m["firewall_group_ids"] = []any{}
+				}
+			}
+		}
+		return obj, true
+	}
+	switch {
+	case r.Method == http.MethodGet && id == "":
+		out := make([]map[string]any, 0, len(s.collections[k]))
+		for _, o := range s.collections[k] {
+			out = append(out, maps.Clone(o))
+		}
+		writeJSON(w, http.StatusOK, out)
+	case r.Method == http.MethodPost && id == "":
+		obj, ok := decode()
+		if !ok {
+			return
+		}
+		delete(obj, "_id")
+		newID := s.insert(k, obj)
+		writeJSON(w, http.StatusOK, maps.Clone(s.collections[k][newID]))
+	case r.Method == http.MethodPut && id != "":
+		obj, ok := decode()
+		if !ok {
+			return
+		}
+		obj["_id"] = id
+		s.collections[k][id] = obj
+		writeJSON(w, http.StatusOK, maps.Clone(obj))
+	case r.Method == http.MethodDelete && id != "":
+		delete(s.collections[k], id)
+		w.WriteHeader(http.StatusOK)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}

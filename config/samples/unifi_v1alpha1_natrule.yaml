@@ -1,0 +1,18 @@
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: NATRule
+metadata:
+  labels:
+    app.kubernetes.io/name: unifi-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: lan-to-cluster-vips
+spec:
+  controllerRef:
+    name: home
+  # Masquerade LAN clients' traffic to a routed range (e.g. MetalLB addresses
+  # announced over BGP), so replies come back through the gateway.
+  type: MASQUERADE
+  outInterface: Default
+  source:
+    address: 192.168.1.0/24
+  destination:
+    address: 192.168.0.0/24

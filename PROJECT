@@ -81,4 +81,12 @@ resources:
   kind: UnifiObject
   path: github.com/imaustink/unifi-operator/api/v1alpha1
   version: v1alpha1
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: imaustink.github.io
+  group: unifi
+  kind: NATRule
+  path: github.com/imaustink/unifi-operator/api/v1alpha1
+  version: v1alpha1
 version: "3"

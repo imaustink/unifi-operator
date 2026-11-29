@@ -270,3 +270,57 @@ func checkFiles(t *testing.T, res *export.Result, want int) {
 		t.Fatalf("files=%d docs=%d, want 7 files and %d docs", len(files), docs, want)
 	}
 }
+
+func TestExportNATRules(t *testing.T) {
+	api := fake.NewServer("k")
+	defer api.Close()
+	// As Network 9 returns a masquerade made in the UI.
+	api.Seed("v2/nat", map[string]any{
+		"description": "lan-to-cluster-vips", "type": "MASQUERADE", "enabled": true, "exclude": false,
+		"ip_version": "IPV4", "is_predefined": false, "logging": false, "out_interface": "net-default",
+		"pppoe_use_base_interface": false, "protocol": "all", "rule_index": float64(0), "setting_preference": "manual",
+		"source_filter": map[string]any{"address": "192.168.1.0/24", "filter_type": "ADDRESS_AND_PORT",
+			"firewall_group_ids": []any{}, "invert_address": false, "invert_port": false},
+		"destination_filter": map[string]any{"address": "192.168.0.0/24", "address_matching_type": "SPECIFIC",
+			"filter_type": "ADDRESS_AND_PORT", "firewall_group_ids": []any{}, "invert_address": false, "invert_port": false},
+	})
+	api.Seed("v2/nat", map[string]any{"description": "system", "type": "MASQUERADE", "is_predefined": true})
+	api.Seed("v2/nat", map[string]any{"description": "grouped", "type": "SNAT",
+		"source_filter": map[string]any{"filter_type": "ADDRESS_AND_PORT", "firewall_group_ids": []any{"g1"}}})
+	uc, _ := unifi.New(unifi.Config{BaseURL: api.URL, APIKey: "k"})
+
+	res, err := export.Export(context.Background(), uc, export.Options{Namespace: "u", ControllerRef: "home",
+		Mode: unifiv1alpha1.ModeObserve, DeletionPolicy: unifiv1alpha1.DeletionPolicyOrphan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.NATRules) != 1 {
+		t.Fatalf("NAT rules: %d, skipped %v", len(res.NATRules), res.Skipped)
+	}
+	n := res.NATRules[0].Object.(*unifiv1alpha1.NATRule)
+	if n.Name != "lan-to-cluster-vips" || n.Spec.OutInterface != "Default" || n.Spec.Type != "MASQUERADE" ||
+		n.Spec.Source == nil || n.Spec.Source.Address != "192.168.1.0/24" ||
+		n.Spec.Destination == nil || n.Spec.Destination.Address != "192.168.0.0/24" {
+		t.Fatalf("exported spec: %+v", n.Spec)
+	}
+	if p := res.NATRules[0].Pending; len(p) != 0 {
+		t.Fatalf("does not round-trip: %v", p)
+	}
+	var skippedGrouped bool
+	for _, s := range res.Skipped {
+		if s.Name == "system" {
+			t.Error("predefined rules must not be exported or reported")
+		}
+		skippedGrouped = skippedGrouped || s.Name == "grouped"
+	}
+	if !skippedGrouped {
+		t.Errorf("a rule using firewall groups should be skipped: %v", res.Skipped)
+	}
+	files, err := res.Files([]string{"test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := files["035-nat-rules.yaml"]; !ok {
+		t.Fatal("no 035-nat-rules.yaml")
+	}
+}

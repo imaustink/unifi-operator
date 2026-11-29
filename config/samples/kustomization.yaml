@@ -8,4 +8,5 @@ resources:
 - unifi_v1alpha1_device.yaml
 - unifi_v1alpha1_sitesetting.yaml
 - unifi_v1alpha1_unifiobject.yaml
+- unifi_v1alpha1_natrule.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

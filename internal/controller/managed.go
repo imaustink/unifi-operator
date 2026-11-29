@@ -53,6 +53,10 @@ type Desired struct {
 	CreateError error
 	// ListKeys marks list fields merged element by element (see unifi.ListKeys).
 	ListKeys unifi.ListKeys
+	// MergeObjects names object-valued fields merged key by key on update
+	// (see unifi.MergeObjects), so nested keys the operator doesn't set are
+	// kept instead of being dropped with the rest of the object.
+	MergeObjects []string
 }
 
 // Dependency is another object a resource reads; changes to it re-trigger reconciliation.
@@ -215,7 +219,8 @@ func (r *ManagedReconciler[T]) Reconcile(ctx context.Context, req ctrl.Request) 
 		status.ID, status.Adopted = created.ID(), false
 		action = "created"
 	} else if changed := drift(current, desired, secretHash, status.SecretHash); len(changed) > 0 {
-		full := unifi.MergeKeyed(current, desired.ListKeys, desired.Fields, desired.Secrets)
+		full := unifi.MergeObjects(current,
+			unifi.MergeKeyed(current, desired.ListKeys, desired.Fields, desired.Secrets), desired.MergeObjects)
 		patch := unifi.Object{}
 		for _, k := range changed {
 			patch[k] = full[k]

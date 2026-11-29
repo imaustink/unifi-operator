@@ -55,6 +55,7 @@ type Result struct {
 	Networks     []Item
 	WiFi         []Item
 	PortForwards []Item
+	NATRules     []Item
 	Reservations []Item
 	Devices      []Item
 	Settings     []Item
@@ -180,6 +181,7 @@ func Export(ctx context.Context, uc *unifi.Client, opts Options) (*Result, error
 		}
 		res.PortForwards = append(res.PortForwards, Item{Object: p, ID: o.ID(), live: o})
 	}
+	res.exportNAT(ctx, uc, opts, netNameByID)
 
 	resvNames := names{}
 	for _, o := range clients {
@@ -344,6 +346,96 @@ func toPortForward(o unifi.Object, opts Options, used names) (*unifiv1alpha1.Por
 	return p, ""
 }
 
+// exportNAT exports the site's own NAT rules (v2 API). Controllers without
+// the v2 NAT endpoint (older or standalone ones) are noted and skipped.
+func (r *Result) exportNAT(ctx context.Context, uc *unifi.Client, opts Options, netNameByID map[string]string) {
+	rules, err := uc.V2("nat").List(ctx)
+	if err != nil {
+		r.Skipped = append(r.Skipped, Skip{"v2/nat", "*", fmt.Sprintf("NAT rules not listed: %v", err)})
+		return
+	}
+	desc := func(o unifi.Object) string { return str(o, "description") }
+	sort.Slice(rules, func(i, j int) bool { return desc(rules[i]) < desc(rules[j]) })
+	used := names{}
+	for _, o := range rules {
+		if boolean(o, "is_predefined") {
+			continue // the UniFi system's own rules
+		}
+		n, reason := toNATRule(o, opts, used, netNameByID)
+		if n == nil {
+			r.Skipped = append(r.Skipped, Skip{"v2/nat", desc(o), reason})
+			continue
+		}
+		r.NATRules = append(r.NATRules, Item{Object: n, ID: o.ID(), live: o})
+	}
+}
+
+func toNATRule(o unifi.Object, opts Options, used names, netNameByID map[string]string) (*unifiv1alpha1.NATRule, string) {
+	name := str(o, "description")
+	if name == "" {
+		return nil, "no description (rules are adopted by description)"
+	}
+	typ := str(o, "type")
+	if !slices.Contains([]string{"MASQUERADE", "SNAT", "DNAT"}, typ) {
+		return nil, fmt.Sprintf("type %q is not supported (MASQUERADE, SNAT, DNAT)", typ)
+	}
+	proto := str(o, "protocol")
+	if proto == "" {
+		proto = "all"
+	}
+	if !slices.Contains([]string{"all", "tcp", "udp", "tcp_udp"}, proto) {
+		return nil, fmt.Sprintf("protocol %q is not supported (all, tcp, udp, tcp_udp)", proto)
+	}
+	spec := unifiv1alpha1.NATRuleSpec{
+		ManagedSpec: opts.managed(), Name: name, Type: typ, Protocol: proto,
+		IPVersion: str(o, "ip_version"), Exclude: boolean(o, "exclude"), Logging: boolean(o, "logging"),
+	}
+	if spec.IPVersion == "" {
+		spec.IPVersion = "IPV4"
+	}
+	if id := str(o, "out_interface"); id != "" {
+		net, ok := netNameByID[id]
+		if !ok {
+			return nil, fmt.Sprintf("out_interface %q is not a network of this site", id)
+		}
+		spec.OutInterface = net
+	}
+	for _, f := range []struct {
+		field string
+		dst   **unifiv1alpha1.NATFilter
+	}{{"source_filter", &spec.Source}, {"destination_filter", &spec.Destination}} {
+		m, _ := o[f.field].(map[string]any)
+		if m == nil {
+			continue
+		}
+		if ft := str(m, "filter_type"); ft != "ADDRESS_AND_PORT" {
+			return nil, fmt.Sprintf("%s type %q is not supported (ADDRESS_AND_PORT)", f.field, ft)
+		}
+		if g, _ := m["firewall_group_ids"].([]any); len(g) > 0 {
+			return nil, fmt.Sprintf("%s matches firewall groups, which the typed spec doesn't cover", f.field)
+		}
+		filter := &unifiv1alpha1.NATFilter{Address: str(m, "address"), Port: str(m, "port"),
+			InvertAddress: boolean(m, "invert_address"), InvertPort: boolean(m, "invert_port")}
+		if filter.Port != "" && !portPattern.MatchString(filter.Port) {
+			return nil, fmt.Sprintf("%s port %q is not a port, range or list", f.field, filter.Port)
+		}
+		*f.dst = filter
+	}
+	if e, ok := o["enabled"].(bool); ok && !e {
+		spec.Enabled = ptr(false)
+	}
+	n := &unifiv1alpha1.NATRule{ObjectMeta: opts.meta(used.take(name, "natrule")), Spec: spec}
+	n.SetGroupVersionKind(unifiv1alpha1.GroupVersion.WithKind("NATRule"))
+	return n, ""
+}
+
+// natUnowned is unowned without the read-only marker for UniFi's own rules.
+func natUnowned(live unifi.Object, d *controller.Desired) unifi.Object {
+	out := unowned(live, d)
+	delete(out, "is_predefined")
+	return out
+}
+
 // clientLabel is how a client is shown in UniFi: its alias, else hostname, else MAC.
 func clientLabel(o unifi.Object) string {
 	for _, k := range []string{"name", "hostname", "mac"} {
@@ -434,6 +526,8 @@ func roundTrip(ctx context.Context, uc *unifi.Client, res *Result) error {
 				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.WirelessNetwork](kind), o.(*unifiv1alpha1.WirelessNetwork))
 			case controller.PortForwardKind:
 				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.PortForward](kind), o.(*unifiv1alpha1.PortForward))
+			case controller.NATRuleKind:
+				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.NATRule](kind), o.(*unifiv1alpha1.NATRule))
 			case controller.DHCPReservationKind:
 				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.DHCPReservation](kind), o.(*unifiv1alpha1.DHCPReservation))
 			case controller.DeviceKind:
@@ -453,6 +547,7 @@ func roundTrip(ctx context.Context, uc *unifi.Client, res *Result) error {
 		{res.Networks, unowned, controller.NetworkKind{}},
 		{res.WiFi, unowned, controller.WirelessNetworkKind{}},
 		{res.PortForwards, unowned, controller.PortForwardKind{}},
+		{res.NATRules, natUnowned, controller.NATRuleKind{}},
 		{res.Reservations, nil, controller.DHCPReservationKind{}}, // client records are mostly volatile
 		{res.Devices, deviceConfig, controller.DeviceKind{}},
 		{res.Settings, nil, controller.SiteSettingKind{}},

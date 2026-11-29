@@ -22,6 +22,9 @@ resources:
 # default, aiding admins in cluster management. Those roles are
 # not used by the unifi-operator itself. You can comment the following lines
 # if you do not want those helpers be installed with your Project.
+- natrule_admin_role.yaml
+- natrule_editor_role.yaml
+- natrule_viewer_role.yaml
 - unifiobject_admin_role.yaml
 - unifiobject_editor_role.yaml
 - unifiobject_viewer_role.yaml

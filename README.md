@@ -10,6 +10,7 @@ that talks directly to the UniFi Network API.
 | `Network` | Settings > Networks (`networkconf`) | `unet` |
 | `WirelessNetwork` | Settings > WiFi (`wlanconf`) | `wifi` |
 | `PortForward` | Settings > Routing > Port Forwarding (`portforward`) | `pfwd` |
+| `NATRule` | Settings > Routing > NAT / Policy Engine > NAT: masquerade, source and destination NAT (v2 API `nat`, matched by description) | `unat` |
 | `DHCPReservation` | A client's fixed IP, alias, note and local DNS record (`user`) | `resv` |
 | `Device` | An adopted AP/switch/gateway: name, LED, radios, port overrides, ... (matched by MAC) | `udev` |
 | `SiteSetting` | One site setting (`rest/setting/<key>`: ntp, mgmt, country, teleport, ...) | `uset` |
@@ -252,6 +253,11 @@ All kinds share one reconcile engine (`internal/controller/managed.go`). A new k
 2. A `Kind` adapter naming the UniFi REST collection and mapping the spec to UniFi fields
    in `Desired()` (see `portforward_controller.go`, ~50 lines).
 3. One line in `cmd/main.go`.
+
+Objects outside `rest/<collection>` implement `Storer` (e.g. `NATRule` uses `uc.V2("nat")`
+for the v2 API), and objects not named by `name` implement `Identifier`. Nested objects
+that the controller adds its own keys to go in `Desired.MergeObjects`, so updates keep
+those keys.
 
 Natural next kinds: `FirewallPolicy` (zone-based firewall), `TrafficRoute`, `DNSRecord`
 (static DNS), `FixedIP` (DHCP reservations via `rest/user`), `RADIUSProfile`, `PortProfile`.
