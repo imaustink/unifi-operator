@@ -84,7 +84,8 @@ func TestFirewallZoneLifecycle(t *testing.T) {
 	e.api.Mutate(zoneStore, z.Status.ID, func(o map[string]any) { o["network_ids"] = []any{"net-iot"} })
 	e.reconcile(r, "iot")
 	if ids := networkIDs(e.zoneByID(z.Status.ID)); !slices.Equal(ids, []string{"net-default", "net-iot"}) {
-		t.Fatalf("drift not corrected: %v", ids)
+		e.get(&z, "iot")
+		t.Fatalf("drift not corrected: %v (%+v)", ids, z.Status.Conditions)
 	}
 	if c := e.api.Count("PUT", zoneStore); c != 1 {
 		t.Fatalf("expected exactly one update, got %d", c)
