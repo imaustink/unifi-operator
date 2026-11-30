@@ -89,8 +89,7 @@ func checkExportedPolicy(t *testing.T, res *export.Result) {
 	s := p.Spec
 	if p.Name != "iot-to-lan" || s.Action != "BLOCK" || !s.Logging || s.CreateAllowRespond == nil || *s.CreateAllowRespond ||
 		s.Source.Zone != "IoT Zone" || s.Source.Port != "5353" || len(s.Source.IPs) != 0 ||
-		s.Destination.Zone != "Internal" || len(s.Destination.IPs) != 1 || s.Destination.IPs[0] != "192.168.1.0/24" ||
-		s.Index != nil {
+		s.Destination.Zone != "Internal" || len(s.Destination.IPs) != 1 || s.Destination.IPs[0] != "192.168.1.0/24" {
 		t.Fatalf("exported policy: %+v", s)
 	}
 	if p.Spec.Fields != nil {

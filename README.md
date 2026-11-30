@@ -162,8 +162,10 @@ then ask Claude to bring your UniFi network under GitOps (or run `/unifi-operato
   every sync (`DependencyNotReady` until they exist, `InvalidSpec` if a name is not unique).
   A network is in one zone at a time: putting it in a `FirewallZone` moves it out of its
   old zone (usually Internal), so an observed built-in zone then shows drift.
-  `FirewallPolicy.spec.index` orders policies within a zone pair; unset, the order is left
-  to UniFi (and the export leaves it out).
+  **Policy order isn't managed:** UniFi numbers custom policies in creation order and
+  ignores `index` on create and update (checked on a UDM Pro, Network 9). A new custom
+  zone blocks traffic from and to the other internal zones by default, so a firewall made
+  only of `ALLOW` policies above that default doesn't depend on order.
 - **Out-of-band deletes** are healed: the object is recreated and rebound.
 - **Create-only defaults.** Values that are required to create an object but that you may
   reasonably manage in the UI (a WLAN's AP groups, user group and default network) are only
