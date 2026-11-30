@@ -178,15 +178,6 @@ spec:
                   doesn't cover, so the resource describes the whole object.
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
-              index:
-                description: |-
-                  index orders the policy among the policies of its zone pair: lower is
-                  evaluated first (UniFi's predefined catch-alls use 2147483647). Unset
-                  leaves the order to UniFi. UniFi may assign its own index on creation;
-                  a set index is then written by the update that follows.
-                format: int64
-                minimum: 0
-                type: integer
               ipVersion:
                 default: BOTH
                 description: ipVersion the policy applies to.

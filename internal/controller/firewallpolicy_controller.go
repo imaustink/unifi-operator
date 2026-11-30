@@ -125,9 +125,6 @@ func (FirewallPolicyKind) Desired(ctx context.Context, _ client.Client, uc *unif
 	case s.Action == "ALLOW":
 		d.Fields["create_allow_respond"] = true
 	}
-	if s.Index != nil {
-		d.Fields["index"] = *s.Index
-	}
 	return d, nil
 }
 

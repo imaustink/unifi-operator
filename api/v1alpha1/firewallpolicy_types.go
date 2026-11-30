@@ -114,14 +114,6 @@ type FirewallPolicySpec struct {
 	// +required
 	Destination FirewallPolicyEndpoint `json:"destination"`
 
-	// index orders the policy among the policies of its zone pair: lower is
-	// evaluated first (UniFi's predefined catch-alls use 2147483647). Unset
-	// leaves the order to UniFi. UniFi may assign its own index on creation;
-	// a set index is then written by the update that follows.
-	// +kubebuilder:validation:Minimum=0
-	// +optional
-	Index *int64 `json:"index,omitempty"`
-
 	// logging sends matching traffic to syslog.
 	// +optional
 	Logging bool `json:"logging,omitempty"`

@@ -15,8 +15,8 @@ import (
 var zoneState = []string{"default_zone", "zone_key", "attr_no_edit", "cloud_template"}
 
 // policyState are keys of a policy that are state or bookkeeping. index is
-// left out too: UniFi renumbers policies when they are reordered in the UI,
-// so exported policies leave the order to UniFi (set spec.index to own it).
+// left out too: UniFi assigns it (in creation order) and ignores it on create
+// and update, so the order is UniFi's.
 var policyState = append([]string{"predefined", "origin_id", "report_flow_supported", "index"},
 	controller.PolicyReadOnly...)
 

@@ -127,17 +127,16 @@ func TestFirewallPolicyLifecycle(t *testing.T) {
 		t.Fatalf("expected exactly one update, got %d", c)
 	}
 
-	// a spec change (index, action) is written
+	// a spec change is written
 	e.get(&p, "lan-dns")
 	p.Spec.Action = actionBlock
-	p.Spec.Index = ptrTo(int64(10000))
 	if err := e.kube.Update(e.ctx, &p); err != nil {
 		t.Fatal(err)
 	}
 	e.reconcile(r, "lan-dns")
 	got = e.policyByID(p.Status.ID)
-	if got["action"] != actionBlock || got["index"] != float64(10000) {
-		t.Fatalf("spec change not written: action %v index %v", got["action"], got["index"])
+	if got["action"] != actionBlock {
+		t.Fatalf("spec change not written: action %v", got["action"])
 	}
 
 	// delete the resource: the policy is removed and the finalizer released
@@ -153,8 +152,6 @@ func TestFirewallPolicyLifecycle(t *testing.T) {
 		t.Fatal("expected the resource to be gone after finalizer removal")
 	}
 }
-
-func ptrTo[T any](v T) *T { return &v }
 
 // A policy made in the UI, as Network 9 returns it: adopted by name in
 // Observe mode, in sync, and a spec change shows up as pendingChanges.
