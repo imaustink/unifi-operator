@@ -48,9 +48,14 @@ func (FirewallZoneKind) NewList() client.ObjectList                            {
 func (FirewallZoneKind) Watches() map[string]client.Object                     { return nil }
 func (FirewallZoneKind) Dependencies(*unifiv1alpha1.FirewallZone) []Dependency { return nil }
 
+// ZoneReadOnly are keys of a zone that UniFi reports but refuses on update:
+// a PUT with any of them is a 400 ("Unrecognized field"), checked on a UDM
+// Pro, Network 9. A zone PUT takes only _id, name and network_ids.
+var ZoneReadOnly = []string{"attr_no_edit", "cloud_template", "default_zone", "external_id", "zone_key"}
+
 // Store: zones live in the v2 API.
 func (FirewallZoneKind) Store(uc *unifi.Client, _ *unifiv1alpha1.FirewallZone) unifi.Store {
-	return uc.V2(ZoneCollection)
+	return uc.V2(ZoneCollection, ZoneReadOnly...)
 }
 
 // Protected: UniFi's own zones (Internal, External, Gateway, ...) are never written.
