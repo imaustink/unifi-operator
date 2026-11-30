@@ -214,6 +214,14 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "unifiobject")
 		os.Exit(1)
 	}
+	if err := controller.NewFirewallZoneReconciler(mgr.GetClient()).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "firewallzone")
+		os.Exit(1)
+	}
+	if err := controller.NewFirewallPolicyReconciler(mgr.GetClient()).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "firewallpolicy")
+		os.Exit(1)
+	}
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

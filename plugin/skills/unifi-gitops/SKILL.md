@@ -115,7 +115,7 @@ the PR: everything is `mode: Observe` and `deletionPolicy: Orphan`, so it writes
 ## Step 5: Verify (after it syncs)
 
 ```sh
-kubectl -n $NS get unet,wifi,pfwd,resv,udev,uset,uobj \
+kubectl -n $NS get unet,wifi,pfwd,unat,uzone,ufw,resv,udev,uset,uobj \
   -o jsonpath='{range .items[*]}{.kind} {.spec.mode} {.status.conditions[?(@.type=="Ready")].status} {.status.conditions[?(@.type=="Ready")].reason}{"\n"}{end}' | sort | uniq -c
 kubectl -n $NS logs deploy/<operator deployment> --since=1h | grep -cE 'synced UniFi object|released|deleted UniFi'
 ```
@@ -151,10 +151,15 @@ fields they'd change. Switch the secondary/failover WAN first, verify, then the 
 
 ## Handy facts
 
-- Short names: `unifi`, `unet`, `wifi`, `pfwd`, `resv`, `udev`, `uset`, `uobj`.
-- Adoption keys: name (Network, WirelessNetwork, PortForward, UnifiObject per collection),
-  MAC (DHCPReservation, Device), key (SiteSetting). Duplicate names give `AmbiguousMatch`.
+- Short names: `unifi`, `unet`, `wifi`, `pfwd`, `unat`, `uzone`, `ufw`, `resv`, `udev`,
+  `uset`, `uobj`.
+- Adoption keys: name (Network, WirelessNetwork, PortForward, FirewallZone,
+  FirewallPolicy, UnifiObject per collection), description (NATRule), MAC
+  (DHCPReservation, Device), key (SiteSetting). Duplicate names give `AmbiguousMatch`.
 - Devices and site settings are never created or deleted by the operator.
+- Built-in firewall zones (Internal, External, Gateway, ...) and predefined firewall
+  policies are never written or deleted; the export leaves them out. Moving a network into
+  a custom `FirewallZone` takes it out of its old zone.
 - `spec.fields` holds every field the typed spec doesn't cover; removing a field from it
   stops managing that field.
 - Ready reasons: `Synced`, `InSync`, `ControllerNotReady`, `DependencyNotReady`,

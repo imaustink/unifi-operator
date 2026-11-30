@@ -1,0 +1,20 @@
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: FirewallPolicy
+metadata:
+  labels:
+    app.kubernetes.io/name: unifi-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: iot-to-lan-dns
+spec:
+  controllerRef:
+    name: home
+  # Let devices in the IoT zone reach one DNS server on the LAN.
+  action: ALLOW
+  protocol: tcp_udp
+  source:
+    zone: IoT
+  destination:
+    zone: Internal
+    ips:
+      - 192.168.1.53
+    port: "53"

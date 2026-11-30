@@ -111,6 +111,14 @@ func New(apiKey string) *Server {
 	}
 	s.Seed("usergroup", map[string]any{"_id": "usergroup-default", "name": "Default", "attr_hidden_id": "Default"})
 	s.Seed("networkconf", map[string]any{"_id": "net-default", "name": "Default", "purpose": "corporate", "attr_hidden_id": "LAN", "ip_subnet": "192.168.1.1/24"})
+	for _, z := range builtinZones {
+		nets := []any{}
+		if z.key == "internal" {
+			nets = []any{"net-default"}
+		}
+		s.Seed("v2/firewall/zone", map[string]any{"_id": z.id, "name": z.name, "zone_key": z.key,
+			"default_zone": true, "attr_no_edit": false, "cloud_template": nil, "network_ids": nets})
+	}
 	return s
 }
 
@@ -224,14 +232,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case len(parts) == 5 && parts[0] == "v2" && parts[4] == "apgroups": // /v2/api/site/{site}/apgroups
 		writeJSON(w, http.StatusOK, s.apGroups)
-	case (len(parts) == 5 || len(parts) == 6) && parts[0] == "v2" && parts[4] == "nat":
-		// /v2/api/site/{site}/nat[/{id}]
-		id := ""
-		if len(parts) == 6 {
-			id = parts[5]
-		}
-		s.Requests[r.Method+" v2/nat"]++
-		s.handleV2(w, r, "v2/nat", id)
+	case len(parts) >= 5 && parts[0] == "v2" && v2Collection(parts[4:]) != "":
+		// /v2/api/site/{site}/{collection}[/{id}], collection possibly "firewall/zone"
+		c := v2Collection(parts[4:])
+		id := strings.TrimPrefix(strings.TrimPrefix(strings.Join(parts[4:], "/"), c), "/")
+		s.Requests[r.Method+" v2/"+c]++
+		s.handleV2(w, r, "v2/"+c, id)
 	case s.handleExtra(w, r, parts):
 		// devices, settings and backups
 	case len(parts) == 5 && parts[0] == apiPrefix && parts[3] == "stat" && parts[4] == "sysinfo": // /api/s/{site}/stat/sysinfo
@@ -315,13 +321,45 @@ func (s *Server) handleREST(w http.ResponseWriter, r *http.Request, collection, 
 	}
 }
 
+// v2Collections are the v2 collections the fake serves with handleV2.
+var v2Collections = []string{"nat", "firewall/zone", "firewall-policies"}
+
+// v2Collection returns the v2 collection that the path segments after the
+// site start with, or "" if none.
+func v2Collection(segs []string) string {
+	for _, c := range v2Collections {
+		n := strings.Count(c, "/") + 1
+		if (len(segs) == n || len(segs) == n+1) && strings.Join(segs[:n], "/") == c {
+			return c
+		}
+	}
+	return ""
+}
+
+// Built-in firewall zones, as a factory-reset Network 9 console has them.
+var builtinZones = []struct{ id, name, key string }{
+	{"zone-internal", "Internal", "internal"},
+	{"zone-external", "External", "external"},
+	{"zone-gateway", "Gateway", "gateway"},
+	{"zone-vpn", "Vpn", "vpn"},
+	{"zone-hotspot", "Hotspot", "hotspot"},
+	{"zone-dmz", "Dmz", "dmz"},
+}
+
 // handleV2 serves a v2 collection like Network 9: bare JSON, no GET by id,
 // PUT takes the whole object, and unknown ids are a 404. Like the real
-// controller, it adds keys of its own to NAT filters.
+// controller, it adds keys of its own to NAT filters and firewall policy
+// matchers, moves networks out of their old zone when another zone takes
+// them, and refuses writes to built-in zones and predefined policies.
 func (s *Server) handleV2(w http.ResponseWriter, r *http.Request, k, id string) {
 	if id != "" {
-		if _, ok := s.collections[k][id]; !ok {
+		cur, ok := s.collections[k][id]
+		if !ok {
 			writeJSON(w, http.StatusNotFound, map[string]any{"code": "api.err.ObjectNotFound", "message": "api.err.ObjectNotFound"})
+			return
+		}
+		if r.Method != http.MethodGet && (cur["default_zone"] == true || cur["predefined"] == true) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"code": "api.err.Forbidden", "message": "built-in object"})
 			return
 		}
 	}
@@ -336,6 +374,26 @@ func (s *Server) handleV2(w http.ResponseWriter, r *http.Request, k, id string) 
 				if _, set := m["firewall_group_ids"]; !set {
 					m["firewall_group_ids"] = []any{}
 				}
+			}
+		}
+		switch k {
+		case "v2/firewall-policies":
+			for _, f := range []string{"source", "destination"} {
+				if m, ok := obj[f].(map[string]any); ok && m["matching_target"] == "IP" {
+					if _, set := m["match_mac"]; !set {
+						m["match_mac"] = false
+					}
+				}
+			}
+			for f, v := range map[string]any{"predefined": false, "hits": float64(0), "report_flow_supported": true} {
+				if _, set := obj[f]; !set {
+					obj[f] = v
+				}
+			}
+		case "v2/firewall/zone":
+			obj["default_zone"], obj["attr_no_edit"] = false, false
+			if _, set := obj["network_ids"]; !set {
+				obj["network_ids"] = []any{}
 			}
 		}
 		return obj, true
@@ -354,6 +412,7 @@ func (s *Server) handleV2(w http.ResponseWriter, r *http.Request, k, id string) 
 		}
 		delete(obj, "_id")
 		newID := s.insert(k, obj)
+		s.moveNetworks(k, newID)
 		writeJSON(w, http.StatusOK, maps.Clone(s.collections[k][newID]))
 	case r.Method == http.MethodPut && id != "":
 		obj, ok := decode()
@@ -362,12 +421,39 @@ func (s *Server) handleV2(w http.ResponseWriter, r *http.Request, k, id string) 
 		}
 		obj["_id"] = id
 		s.collections[k][id] = obj
+		s.moveNetworks(k, id)
 		writeJSON(w, http.StatusOK, maps.Clone(obj))
 	case r.Method == http.MethodDelete && id != "":
 		delete(s.collections[k], id)
 		w.WriteHeader(http.StatusOK)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+// moveNetworks takes the networks of zone id out of every other zone: a
+// network is in one zone at a time.
+func (s *Server) moveNetworks(k, id string) {
+	if k != "v2/firewall/zone" {
+		return
+	}
+	taken := map[any]bool{}
+	ids, _ := s.collections[k][id]["network_ids"].([]any)
+	for _, n := range ids {
+		taken[n] = true
+	}
+	for oid, z := range s.collections[k] {
+		if oid == id {
+			continue
+		}
+		old, _ := z["network_ids"].([]any)
+		kept := []any{}
+		for _, n := range old {
+			if !taken[n] {
+				kept = append(kept, n)
+			}
+		}
+		z["network_ids"] = kept
 	}
 }
 

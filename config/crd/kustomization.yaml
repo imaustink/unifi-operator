@@ -11,6 +11,8 @@ resources:
 - bases/unifi.imaustink.github.io_sitesettings.yaml
 - bases/unifi.imaustink.github.io_unifiobjects.yaml
 - bases/unifi.imaustink.github.io_natrules.yaml
+- bases/unifi.imaustink.github.io_firewallzones.yaml
+- bases/unifi.imaustink.github.io_firewallpolicies.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

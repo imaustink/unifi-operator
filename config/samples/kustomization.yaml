@@ -9,4 +9,6 @@ resources:
 - unifi_v1alpha1_sitesetting.yaml
 - unifi_v1alpha1_unifiobject.yaml
 - unifi_v1alpha1_natrule.yaml
+- unifi_v1alpha1_firewallzone.yaml
+- unifi_v1alpha1_firewallpolicy.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

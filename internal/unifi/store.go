@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 )
@@ -142,12 +143,17 @@ func (s settingStore) Delete(context.Context, string) error { return ErrUnsuppor
 // V2 returns the store for a collection of the v2 API
 // (/v2/api/site/<site>/<collection>), e.g. "nat". v2 endpoints answer with
 // bare JSON (no data/meta envelope), take the whole object on PUT, and have
-// no GET by id, so Get reads the list.
-func (c *Client) V2(collection string) Store { return v2Store{c, collection} }
+// no GET by id, so Get reads the list. collection may have several segments
+// ("firewall/zone"). readOnly names keys the controller reports but that are
+// state, not settings (hit counters, ...): they are left out of updates.
+func (c *Client) V2(collection string, readOnly ...string) Store {
+	return v2Store{c, collection, readOnly}
+}
 
 type v2Store struct {
 	c          *Client
 	collection string
+	readOnly   []string
 }
 
 func (s v2Store) path(id string) string {
@@ -181,6 +187,12 @@ func (s v2Store) Create(ctx context.Context, obj Object) (Object, error) {
 	return out, nil
 }
 func (s v2Store) Update(ctx context.Context, id string, full, _ Object) error {
+	if len(s.readOnly) > 0 {
+		full = maps.Clone(full)
+		for _, k := range s.readOnly {
+			delete(full, k)
+		}
+	}
 	return s.c.do(ctx, http.MethodPut, s.path(id), full, nil)
 }
 func (s v2Store) Delete(ctx context.Context, id string) error {
