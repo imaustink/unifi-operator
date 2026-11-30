@@ -56,6 +56,8 @@ type Result struct {
 	WiFi         []Item
 	PortForwards []Item
 	NATRules     []Item
+	Zones        []Item
+	Policies     []Item
 	Reservations []Item
 	Devices      []Item
 	Settings     []Item
@@ -182,6 +184,7 @@ func Export(ctx context.Context, uc *unifi.Client, opts Options) (*Result, error
 		res.PortForwards = append(res.PortForwards, Item{Object: p, ID: o.ID(), live: o})
 	}
 	res.exportNAT(ctx, uc, opts, netNameByID)
+	res.exportFirewall(ctx, uc, opts, netNameByID)
 
 	resvNames := names{}
 	for _, o := range clients {
@@ -528,6 +531,10 @@ func roundTrip(ctx context.Context, uc *unifi.Client, res *Result) error {
 				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.PortForward](kind), o.(*unifiv1alpha1.PortForward))
 			case controller.NATRuleKind:
 				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.NATRule](kind), o.(*unifiv1alpha1.NATRule))
+			case controller.FirewallZoneKind:
+				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.FirewallZone](kind), o.(*unifiv1alpha1.FirewallZone))
+			case controller.FirewallPolicyKind:
+				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.FirewallPolicy](kind), o.(*unifiv1alpha1.FirewallPolicy))
 			case controller.DHCPReservationKind:
 				return controller.DesiredFor(ctx, kube, uc, controller.Kind[*unifiv1alpha1.DHCPReservation](kind), o.(*unifiv1alpha1.DHCPReservation))
 			case controller.DeviceKind:
@@ -548,6 +555,8 @@ func roundTrip(ctx context.Context, uc *unifi.Client, res *Result) error {
 		{res.WiFi, unowned, controller.WirelessNetworkKind{}},
 		{res.PortForwards, unowned, controller.PortForwardKind{}},
 		{res.NATRules, natUnowned, controller.NATRuleKind{}},
+		{res.Zones, unownedExcept(zoneState), controller.FirewallZoneKind{}},
+		{res.Policies, unownedExcept(policyState), controller.FirewallPolicyKind{}},
 		{res.Reservations, nil, controller.DHCPReservationKind{}}, // client records are mostly volatile
 		{res.Devices, deviceConfig, controller.DeviceKind{}},
 		{res.Settings, nil, controller.SiteSettingKind{}},

@@ -101,6 +101,23 @@ type Releaser[T unifiv1alpha1.Managed] interface {
 	Release(obj T) unifi.Object
 }
 
+// Protector is implemented by kinds with UniFi objects the operator must
+// never write or delete (built-in firewall zones, predefined firewall
+// policies). Such objects can be adopted in Observe mode; in Manage mode the
+// resource is InvalidSpec, and deleting the resource leaves them alone.
+type Protector interface {
+	// Protected returns why current is built in, or "" when it isn't.
+	Protected(current unifi.Object) string
+}
+
+// protected returns why the kind's object current must not be written, or "".
+func (r *ManagedReconciler[T]) protected(current unifi.Object) string {
+	if p, ok := any(r.Kind).(Protector); ok && current != nil {
+		return p.Protected(current)
+	}
+	return ""
+}
+
 // store returns where obj's UniFi object lives.
 func (r *ManagedReconciler[T]) store(uc *unifi.Client, obj T) unifi.Store {
 	if s, ok := any(r.Kind).(Storer[T]); ok {
@@ -203,6 +220,11 @@ func (r *ManagedReconciler[T]) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	// --- act ---
+	if why := r.protected(current); why != "" {
+		return r.fail(ctx, obj, unifiv1alpha1.ReasonInvalidSpec,
+			fmt.Errorf("%s %q (id %s) %s: the operator never changes or deletes it; use mode: Observe",
+				collection, name, status.ID, why), 0)
+	}
 	var action string
 	if current == nil && desired.CreateError != nil {
 		return r.fail(ctx, obj, unifiv1alpha1.ReasonInvalidSpec, desired.CreateError, 0)
@@ -278,6 +300,18 @@ func (r *ManagedReconciler[T]) finalize(ctx context.Context, obj T, conn *Connec
 func (r *ManagedReconciler[T]) remove(ctx context.Context, obj T, store unifi.Store) error {
 	log := logf.FromContext(ctx)
 	collection, id := store.Name(), obj.GetManagedStatus().ID
+	if _, ok := any(r.Kind).(Protector); ok {
+		current, err := store.Get(ctx, id)
+		if unifi.IsNotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if why := r.protected(current); why != "" {
+			log.Info("left built-in UniFi object in place", "collection", collection, "id", id, "why", why)
+			return nil
+		}
+	}
 	rel, ok := any(r.Kind).(Releaser[T])
 	if !ok {
 		if err := store.Delete(ctx, id); err != nil && !unifi.IsNotFound(err) {

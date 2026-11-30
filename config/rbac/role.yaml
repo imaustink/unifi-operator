@@ -17,6 +17,8 @@ rules:
   resources:
   - devices
   - dhcpreservations
+  - firewallpolicies
+  - firewallzones
   - natrules
   - networks
   - portforwards
@@ -34,6 +36,8 @@ rules:
   resources:
   - devices/finalizers
   - dhcpreservations/finalizers
+  - firewallpolicies/finalizers
+  - firewallzones/finalizers
   - natrules/finalizers
   - networks/finalizers
   - portforwards/finalizers
@@ -47,6 +51,8 @@ rules:
   resources:
   - devices/status
   - dhcpreservations/status
+  - firewallpolicies/status
+  - firewallzones/status
   - natrules/status
   - networks/status
   - portforwards/status

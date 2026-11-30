@@ -11,6 +11,8 @@ that talks directly to the UniFi Network API.
 | `WirelessNetwork` | Settings > WiFi (`wlanconf`) | `wifi` |
 | `PortForward` | Settings > Routing > Port Forwarding (`portforward`) | `pfwd` |
 | `NATRule` | Settings > Routing > NAT / Policy Engine > NAT: masquerade, source and destination NAT (v2 API `nat`, matched by description) | `unat` |
+| `FirewallZone` | Zone-based firewall zone: a named set of networks (v2 API `firewall/zone`; networks by name) | `uzone` |
+| `FirewallPolicy` | Zone-based firewall policy: allow/block/reject from one zone to another, by IP and port (v2 API `firewall-policies`; zones by name) | `ufw` |
 | `DHCPReservation` | A client's fixed IP, alias, note and local DNS record (`user`) | `resv` |
 | `Device` | An adopted AP/switch/gateway: name, LED, radios, port overrides, ... (matched by MAC) | `udev` |
 | `SiteSetting` | One site setting (`rest/setting/<key>`: ntp, mgmt, country, teleport, ...) | `uset` |
@@ -95,8 +97,9 @@ then ask Claude to bring your UniFi network under GitOps (or run `/unifi-operato
      > unifi.yaml
    ```
 
-   It exports the whole site: networks, WiFi, port forwards, DHCP
-   reservations, devices, all site settings and the other REST collections.
+   It exports the whole site: networks, WiFi, port forwards, NAT rules,
+   firewall zones and policies, DHCP reservations, devices, all site settings
+   and the other REST collections.
    Objects a typed kind can't represent (WAN and VPN networks, WPA-Enterprise
    WiFi, ...) fall back to `UnifiObject`, and every field a typed kind doesn't
    own goes into `spec.fields`, so the resources describe the whole
@@ -150,6 +153,17 @@ then ask Claude to bring your UniFi network under GitOps (or run `/unifi-operato
   deleting a `Device` or `SiteSetting` only stops managing it. Device updates send only the
   changed fields. Radios and port overrides are matched by band and `port_idx`: only the ones
   listed (and the fields they set) are managed.
+- **Built-in firewall objects** (the zones Internal, External, Gateway, Vpn, Hotspot and
+  Dmz, and every predefined policy) are never written or deleted. They can be adopted in
+  Observe mode; in Manage mode the resource reports `InvalidSpec`, and deleting it leaves
+  the object in place. `unifi-export` leaves them out.
+- **Firewall zones and policies.** `FirewallZone.spec.networks` and
+  `FirewallPolicy.spec.source.zone`/`destination.zone` are UniFi names, resolved to ids on
+  every sync (`DependencyNotReady` until they exist, `InvalidSpec` if a name is not unique).
+  A network is in one zone at a time: putting it in a `FirewallZone` moves it out of its
+  old zone (usually Internal), so an observed built-in zone then shows drift.
+  `FirewallPolicy.spec.index` orders policies within a zone pair; unset, the order is left
+  to UniFi (and the export leaves it out).
 - **Out-of-band deletes** are healed: the object is recreated and rebound.
 - **Create-only defaults.** Values that are required to create an object but that you may
   reasonably manage in the UI (a WLAN's AP groups, user group and default network) are only
@@ -255,11 +269,13 @@ All kinds share one reconcile engine (`internal/controller/managed.go`). A new k
 3. One line in `cmd/main.go`.
 
 Objects outside `rest/<collection>` implement `Storer` (e.g. `NATRule` uses `uc.V2("nat")`
-for the v2 API), and objects not named by `name` implement `Identifier`. Nested objects
+for the v2 API; `uc.V2("firewall-policies", "hits", ...)` also leaves read-only keys out of
+updates), and objects not named by `name` implement `Identifier`. Nested objects
 that the controller adds its own keys to go in `Desired.MergeObjects`, so updates keep
-those keys.
+those keys. Kinds with built-in objects the operator must never write implement
+`Protector` (see `firewallzone_controller.go`).
 
-Natural next kinds: `FirewallPolicy` (zone-based firewall), `TrafficRoute`, `DNSRecord`
+Natural next kinds: `TrafficRoute`, `DNSRecord`
 (static DNS), `FixedIP` (DHCP reservations via `rest/user`), `RADIUSProfile`, `PortProfile`.
 
 ## License

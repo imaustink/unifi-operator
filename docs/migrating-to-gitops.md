@@ -144,6 +144,9 @@ What you get:
 | `010-networks.yaml` | `Network` (LANs/VLANs) | name |
 | `020-wifi.yaml` | `WirelessNetwork` | name (SSID) |
 | `030-port-forwards.yaml` | `PortForward` | name |
+| `035-nat-rules.yaml` | `NATRule` (Network 9+; predefined rules left out) | description |
+| `036-firewall-zones.yaml` | `FirewallZone` (custom zones, networks by name; built-in zones left out) | name |
+| `037-firewall-policies.yaml` | `FirewallPolicy` (custom policies, zones by name; predefined ones left out) | name |
 | `040-dhcp-reservations.yaml` | `DHCPReservation` (fixed IPs, aliases, local DNS) | client MAC |
 | `050-devices.yaml` | `Device` (APs, switches, gateway: name, LEDs, radios, ports, ...) | MAC |
 | `060-site-settings.yaml` | `SiteSetting` (one per settings key) | key |

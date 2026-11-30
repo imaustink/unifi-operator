@@ -1,0 +1,16 @@
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: FirewallZone
+metadata:
+  labels:
+    app.kubernetes.io/name: unifi-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: iot
+spec:
+  controllerRef:
+    name: home
+  # A custom zone for untrusted devices. Each network moves here from the
+  # zone it was in (usually Internal).
+  name: IoT
+  networks:
+    - IoT
+    - Cameras
