@@ -2,6 +2,7 @@ package export
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -30,11 +31,12 @@ var meta = []string{"_id", "site_id", "external_id", "attr_hidden_id", "attr_no_
 var secretName = regexp.MustCompile(`^x_|psk|preshared|password|passwd|secret|token|private|_key$`)
 
 // holdsSecret reports whether a field is, or contains at any depth, a secret:
-// a non-empty string under a secret-looking name. Flags like x_ssh_enabled or
+// a non-empty string under a secret-looking name, or a string holding a
+// private key whatever its name. Flags like x_ssh_enabled or
 // sae_psk_vlan_required are settings, not secrets.
 func holdsSecret(k string, v any) bool {
 	if str, ok := v.(string); ok {
-		return str != "" && secretName.MatchString(k)
+		return str != "" && (secretName.MatchString(k) || holdsPrivateKey(str))
 	}
 	switch t := v.(type) {
 	case map[string]any:
@@ -48,6 +50,23 @@ func holdsSecret(k string, v any) bool {
 			if holdsSecret("", e) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// holdsPrivateKey reports whether s holds a PEM private key, as text or
+// base64-encoded. UniFi keeps some under names that look like certificates:
+// the radius setting's server_certificate is the certificate and its RSA key,
+// base64-encoded.
+func holdsPrivateKey(s string) bool {
+	const marker = "PRIVATE KEY-----"
+	if strings.Contains(s, marker) {
+		return true
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+		if b, err := enc.DecodeString(strings.TrimSpace(s)); err == nil {
+			return strings.Contains(string(b), marker)
 		}
 	}
 	return false

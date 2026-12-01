@@ -108,7 +108,9 @@ then ask Claude to bring your UniFi network under GitOps (or run `/unifi-operato
    `mode: Observe` and `deletionPolicy: Orphan`.
 
    **Secrets are never exported.** Any field holding a password, key or token
-   (by name, at any depth) is left out and stays as it is in UniFi; the
+   (by name, at any depth), and any string holding a PEM private key whatever
+   its name (plain or base64, like the RADIUS server certificate), is left out
+   and stays as it is in UniFi; the
    summary lists them. Manage top-level ones with `secretFields` (or
    `passphraseSecretRef` for WiFi). A field with a secret nested inside, like a
    RADIUS profile's servers, is left out whole, because managing it without the
