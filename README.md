@@ -201,6 +201,16 @@ and keeps the newest `keep`. A `.unf` holds every secret under weak encryption: 
 volume private. Restore it in UniFi (Settings > System > Backups > Restore), then the
 operator reconnects and reports drift against git.
 
+The volume is in the same cluster, so copy it off the cluster too. `persistence.labels` puts
+labels on the claim; with Longhorn, these select it for a recurring backup job:
+
+```yaml
+  persistence:
+    labels:
+      recurring-job.longhorn.io/source: enabled
+      recurring-job-group.longhorn.io/<group>: enabled
+```
+
 ## Compatibility
 
 Targets the UniFi Network application's classic REST API (`/api/s/<site>/rest/...`),

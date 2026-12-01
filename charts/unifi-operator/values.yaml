@@ -91,6 +91,10 @@ backup:
     existingClaim: ""
     storageClass: ""
     size: 1Gi
+    # -- Extra labels on the claim, e.g. a storage provider's backup selection
+    # (Longhorn: recurring-job.longhorn.io/source and
+    # recurring-job-group.longhorn.io/<group>).
+    labels: {}
   resources:
     requests:
       cpu: 10m

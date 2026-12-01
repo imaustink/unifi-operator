@@ -55,7 +55,7 @@ func TestRender(t *testing.T) {
 		{
 			name: "defaults",
 			want: []string{"kind: Deployment", "--leader-elect",
-				"image: ghcr.io/imaustink/unifi-operator:0.7.2", "aggregate-to-edit"},
+				"image: ghcr.io/imaustink/unifi-operator:0.7.3", "aggregate-to-edit"},
 			notWant: []string{"kind: UnifiController", "kind: Service\n", "--metrics-bind-address"},
 		},
 		{
@@ -96,6 +96,12 @@ func TestRender(t *testing.T) {
 				"--set", "backup.persistence.existingClaim=mine"},
 			want:    []string{"claimName: mine"},
 			notWant: []string{"kind: PersistentVolumeClaim"},
+		},
+		{
+			name: "backups with claim labels",
+			args: []string{"--set", "backup.enabled=true", "--set", "backup.existingSecret=s",
+				"--set", "backup.persistence.labels.recurring-job-group\\.longhorn\\.io/r2-backup=enabled"},
+			want: []string{"kind: PersistentVolumeClaim", "recurring-job-group.longhorn.io/r2-backup: enabled"},
 		},
 		{
 			name:    "no leader election",
