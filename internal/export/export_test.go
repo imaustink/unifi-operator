@@ -3,6 +3,7 @@ package export_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"io"
 	"maps"
 	"strings"
@@ -81,6 +82,10 @@ func realistic(s *fake.Server) {
 	s.Seed("setting", map[string]any{"_id": "s-ntp", "key": "ntp", "ntp_server_1": "pool.ntp.org"})
 	s.Seed("setting", map[string]any{"_id": "s-mgmt", "key": "mgmt", "auto_upgrade_hour": float64(3),
 		"x_ssh_enabled": true, "x_ssh_password": "hunter2", "utm_token": "tok-0001"})
+	// The RADIUS server's certificates are base64 PEM, the server one with its
+	// private key: a name that doesn't look secret, a value that is.
+	s.Seed("setting", map[string]any{"_id": "s-radius", "key": "radius", "auth_port": float64(1812),
+		"ca_certificate": radiusCA, "server_certificate": radiusServerCert})
 	s.Seed("radiusprofile", map[string]any{"_id": "r-def", "name": "Default", "attr_no_delete": true,
 		"auth_servers": []any{map[string]any{"port": float64(1812), "x_secret": "shh"}}, "vlan_enabled": false})
 	s.Seed("scheduletask", map[string]any{"_id": "t-1", "name": "speedtest", "action": "speedtest", "cron_expr": "0 7 * * *"})
@@ -102,7 +107,7 @@ func TestExportRoundTripsThroughObserveMode(t *testing.T) {
 	// WAN, VPN, WPA-Enterprise WiFi and the odd port forward fall back to UnifiObject
 	// (plus the RADIUS profile, schedule and the fake's built-in Default user group).
 	if len(res.Networks) != 2 || len(res.WiFi) != 2 || len(res.PortForwards) != 2 || len(res.Reservations) != 3 ||
-		len(res.Devices) != 1 || len(res.Settings) != 2 || len(res.Objects) != 7 || len(res.Skipped) != 1 {
+		len(res.Devices) != 1 || len(res.Settings) != 3 || len(res.Objects) != 7 || len(res.Skipped) != 1 {
 		t.Fatalf("counts: nets=%d wifi=%d pf=%d resv=%d dev=%d set=%d obj=%d skipped=%v", len(res.Networks), len(res.WiFi),
 			len(res.PortForwards), len(res.Reservations), len(res.Devices), len(res.Settings), len(res.Objects), res.Skipped)
 	}
@@ -184,7 +189,7 @@ func TestExportRoundTripsThroughObserveMode(t *testing.T) {
 	run(controller.NewSiteSettingReconciler(kube), res.Settings, func() unifiv1alpha1.Managed { return &unifiv1alpha1.SiteSetting{} })
 	run(controller.NewUnifiObjectReconciler(kube), res.Objects, func() unifiv1alpha1.Managed { return &unifiv1alpha1.UnifiObject{} })
 	for _, c := range []string{"networkconf", "wlanconf", "portforward", "user", "group/user", "device", "setting/mgmt",
-		"setting/ntp", "radiusprofile", "scheduletask"} {
+		"setting/ntp", "setting/radius", "radiusprofile", "scheduletask"} {
 		if n := api.Count("POST", c) + api.Count("PUT", c) + api.Count("DELETE", c); n != 0 {
 			t.Errorf("%s: %d writes during export/observe", c, n)
 		}
@@ -225,6 +230,14 @@ func TestExportReportsFieldsThatWouldChange(t *testing.T) {
 	}
 }
 
+var (
+	radiusCA = base64.StdEncoding.EncodeToString([]byte(
+		"-----BEGIN CERTIFICATE-----\nca\n-----END CERTIFICATE-----\n"))
+	radiusServerCert = base64.StdEncoding.EncodeToString([]byte(
+		"-----BEGIN CERTIFICATE-----\nserver\n-----END CERTIFICATE-----\n" +
+			"-----BEGIN RSA PRIVATE KEY-----\nkey\n-----END RSA PRIVATE KEY-----\n"))
+)
+
 // checkYAML checks the rendered export for expected content and leaked secrets.
 func checkYAML(t *testing.T, out string) {
 	t.Helper()
@@ -233,6 +246,7 @@ func checkYAML(t *testing.T, out string) {
 		"name: office-ap", "mac: aa:bb:cc:00:00:01", "minRSSI: -75", "tagged_vlan_mgmt: block_all", "snmp_location: office",
 		"key: mgmt", "auto_upgrade_hour: 3", "name: radiusprofile-default", "cron_expr: 0 7 * * *",
 		"SiteSetting/mgmt: utm_token", "UnifiObject/radiusprofile-default: auth_servers",
+		"key: radius", "ca_certificate: " + radiusCA, "SiteSetting/radius: server_certificate",
 		"mode: Observe", "deletionPolicy: Orphan", "name: mac-9e0900", "name: mac-42f8cf", "mac: d8:3a:dd:d9:c9:0a",
 		"note: Pi 5", "localDNSRecord: laptop", `user "Bad": fixed IP ""`, "DHCP reservations: 3"} {
 		if !strings.Contains(out, want) {
@@ -242,7 +256,7 @@ func checkYAML(t *testing.T, out string) {
 	if strings.Contains(out, "passphrase") && !strings.Contains(out, "passphrases are not exported") {
 		t.Error("passphrases must never be exported")
 	}
-	for _, secret := range []string{"hunter2", "shh", "tok-0001", "devkey", "uptime"} {
+	for _, secret := range []string{"hunter2", "shh", "tok-0001", "devkey", "uptime", radiusServerCert} {
 		if strings.Contains(out, secret) {
 			t.Errorf("export leaks %q", secret)
 		}
