@@ -514,6 +514,40 @@ spec:
 		}
 	})
 
+	t.Run("spec.firmware upgrades once to the offered version", func(t *testing.T) {
+		apply(t, `
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: Device
+metadata: {name: switch}
+spec:
+  controllerRef: {name: home}
+  mac: "f4:e2:c6:00:00:02"
+  mode: Manage
+  firmware: {version: "7.1.26"}
+`)
+		eventually(t, time.Minute, "the firmware to be up to date", func() error {
+			r, _ := jsonpath("device", "switch", `{.status.conditions[?(@.type=="Firmware")].reason}`)
+			a, _ := jsonpath("device", "switch", `{.status.actions[?(@.name=="firmware")].request}`)
+			if r != "UpToDate" || a != "7.1.26" {
+				return fmt.Errorf("Firmware reason %q, firmware request %q", r, a)
+			}
+			return nil
+		})
+		cmds, err := api.devmgr()
+		n := 0
+		for _, c := range cmds {
+			if c["cmd"] == "upgrade" {
+				n++
+			}
+		}
+		if err != nil || n != 1 {
+			t.Fatalf("expected one upgrade, devmgr commands: %v %v", cmds, err)
+		}
+		if ev := kubectl(t, "get", "events", "--field-selector", "reason=FirmwareUpgrade"); !strings.Contains(ev, "7.1.26") {
+			t.Fatalf("no FirmwareUpgrade event:\n%s", ev)
+		}
+	})
+
 	t.Run("unifi-export runs from the operator image", func(t *testing.T) {
 		out, err := tryRun("", "kubectl", "--context", kubeContext, "-n", namespace, "run", "unifi-export",
 			"--image="+operatorImage, "--image-pull-policy=IfNotPresent", "--restart=Never", "--rm", "-i", "--quiet",

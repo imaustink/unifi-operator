@@ -74,7 +74,48 @@ type DeviceSpec struct {
 	// +kubebuilder:pruning:PreserveUnknownFields
 	// +optional
 	PortOverrides []runtime.RawExtension `json:"portOverrides,omitempty"`
+
+	// firmware is the firmware the device should run. Unset leaves firmware
+	// unmanaged. The operator only ever installs an upgrade the controller
+	// offers: it never downgrades.
+	// +optional
+	Firmware *DeviceFirmware `json:"firmware,omitempty"`
 }
+
+// DeviceFirmware is the firmware a device should run.
+type DeviceFirmware struct {
+	// version the device should run, e.g. "7.2.123.16565", or "latest" for
+	// whatever upgrade the controller offers. When the device runs another
+	// version and the controller offers exactly this one (any one, for
+	// latest), the operator installs it, once per version: if that fails,
+	// change the spec to try again. A version that isn't offered (older, or
+	// not yet available) is reported on the Firmware condition.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:Pattern=`^(latest|[0-9A-Za-z][0-9A-Za-z.+-]*)$`
+	// +required
+	Version string `json:"version"`
+}
+
+// FirmwareLatest is spec.firmware.version for "whatever upgrade is offered".
+const FirmwareLatest = "latest"
+
+// The Firmware condition of a Device with spec.firmware, and its reasons.
+const (
+	ConditionFirmware = "Firmware"
+	// ReasonUpToDate: the device runs the wanted version (for latest: no upgrade is offered).
+	ReasonUpToDate = "UpToDate"
+	// ReasonUpgrading: an upgrade to the wanted version was sent, or the device is upgrading.
+	ReasonUpgrading = "Upgrading"
+	// ReasonUpgradePending: Observe mode; Manage mode would upgrade.
+	ReasonUpgradePending = "UpgradePending"
+	// ReasonNotOffered: the controller doesn't offer the wanted version.
+	ReasonNotOffered = "NotOffered"
+	// ReasonUpgradeFailed: the upgrade was sent (or refused) but the device
+	// doesn't run the version; a new attempt needs a spec change.
+	ReasonUpgradeFailed = "UpgradeFailed"
+	// ReasonDeviceNotFound: the device isn't on the controller.
+	ReasonDeviceNotFound = "DeviceNotFound"
+)
 
 // Device states reported in status.observed.state, from UniFi's numeric state.
 const (
@@ -190,9 +231,11 @@ type DeviceObserved struct {
 
 // DeviceAction is the outcome of the latest request of one action.
 type DeviceAction struct {
-	// name of the action: restart, upgrade or power-cycle-port.<idx>.
+	// name of the action: restart, upgrade, power-cycle-port.<idx>, or
+	// firmware (an upgrade made for spec.firmware).
 	Name string `json:"name"`
-	// request is the annotation value (token) that was acted on.
+	// request is the annotation value (token) that was acted on; for
+	// firmware, the version upgraded to.
 	Request string `json:"request"`
 	// result: Succeeded or Failed.
 	Result string `json:"result"`
@@ -213,7 +256,7 @@ type DeviceStatus struct {
 
 	// actions records the latest request of each action (the
 	// unifi.imaustink.github.io/restart, /upgrade and /power-cycle-port.<idx>
-	// annotations).
+	// annotations, and firmware for upgrades made for spec.firmware).
 	// +listType=map
 	// +listMapKey=name
 	// +optional

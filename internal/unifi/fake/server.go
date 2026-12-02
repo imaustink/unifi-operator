@@ -25,6 +25,9 @@ type Server struct {
 	// HideSecrets strips x_* fields (passphrases) from responses, like controllers
 	// accessed with a read-limited key do.
 	HideSecrets bool
+	// SlowUpgrades leaves a device Upgrading (state 4) after a devmgr
+	// upgrade, until FinishUpgrades, instead of installing it at once.
+	SlowUpgrades bool
 
 	mu          sync.Mutex
 	collections map[string]map[string]map[string]any // collection -> id -> object (site "default" only)
@@ -129,6 +132,11 @@ func New(apiKey string) *Server {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/_fake/devmgr" && r.Method == http.MethodGet {
 		s.serveDevMgrLog(w, r)
+		return
+	}
+	if r.URL.Path == "/_fake/finish-upgrades" && r.Method == http.MethodPost {
+		s.FinishUpgrades()
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	s.handle(w, r)

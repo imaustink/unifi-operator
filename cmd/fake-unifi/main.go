@@ -6,6 +6,8 @@
 //
 // --demo seeds live devices, clients and WAN health. GET /_fake/devmgr (not
 // a UniFi endpoint) lists the cmd/devmgr commands it accepted.
+// --slow-upgrades leaves upgraded devices Upgrading until
+// POST /_fake/finish-upgrades.
 package main
 
 import (
@@ -23,6 +25,7 @@ func main() {
 	listen := flag.String("listen", ":8080", "address to listen on")
 	hideSecrets := flag.Bool("hide-secrets", false, "strip x_* fields from responses")
 	demo := flag.Bool("demo", false, "seed a gateway, a PoE switch, an access point, clients and WAN health")
+	slowUpgrades := flag.Bool("slow-upgrades", false, "leave upgraded devices Upgrading until POST /_fake/finish-upgrades")
 	flag.Parse()
 
 	key := os.Getenv("FAKE_UNIFI_API_KEY")
@@ -33,6 +36,7 @@ func main() {
 	s := fake.New(key)
 	s.Username, s.Password = user, pass
 	s.HideSecrets = *hideSecrets
+	s.SlowUpgrades = *slowUpgrades
 	if *demo {
 		s.SeedDemo()
 	}

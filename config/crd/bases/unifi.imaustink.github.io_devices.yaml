@@ -95,6 +95,26 @@ spec:
                   doesn't cover, so the resource describes the whole object.
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
+              firmware:
+                description: |-
+                  firmware is the firmware the device should run. Unset leaves firmware
+                  unmanaged. The operator only ever installs an upgrade the controller
+                  offers: it never downgrades.
+                properties:
+                  version:
+                    description: |-
+                      version the device should run, e.g. "7.2.123.16565", or "latest" for
+                      whatever upgrade the controller offers. When the device runs another
+                      version and the controller offers exactly this one (any one, for
+                      latest), the operator installs it, once per version: if that fails,
+                      change the spec to try again. A version that isn't offered (older, or
+                      not yet available) is reported on the Firmware condition.
+                    minLength: 1
+                    pattern: ^(latest|[0-9A-Za-z][0-9A-Za-z.+-]*)$
+                    type: string
+                required:
+                - version
+                type: object
               ledOverride:
                 description: 'ledOverride: default (follow the site setting), on or
                   off. Unset leaves it unmanaged.'
@@ -225,7 +245,7 @@ spec:
                 description: |-
                   actions records the latest request of each action (the
                   unifi.imaustink.github.io/restart, /upgrade and /power-cycle-port.<idx>
-                  annotations).
+                  annotations, and firmware for upgrades made for spec.firmware).
                 items:
                   description: DeviceAction is the outcome of the latest request of
                     one action.
@@ -233,11 +253,14 @@ spec:
                     message:
                       type: string
                     name:
-                      description: 'name of the action: restart, upgrade or power-cycle-port.<idx>.'
+                      description: |-
+                        name of the action: restart, upgrade, power-cycle-port.<idx>, or
+                        firmware (an upgrade made for spec.firmware).
                       type: string
                     request:
-                      description: request is the annotation value (token) that was
-                        acted on.
+                      description: |-
+                        request is the annotation value (token) that was acted on; for
+                        firmware, the version upgraded to.
                       type: string
                     result:
                       description: 'result: Succeeded or Failed.'

@@ -14,7 +14,7 @@ that talks directly to the UniFi Network API.
 | `FirewallZone` | Zone-based firewall zone: a named set of networks (v2 API `firewall/zone`; networks by name) | `uzone` |
 | `FirewallPolicy` | Zone-based firewall policy: allow/block/reject from one zone to another, by IP and port (v2 API `firewall-policies`; zones by name) | `ufw` |
 | `DHCPReservation` | A client's fixed IP, alias, note and local DNS record (`user`) | `resv` |
-| `Device` | An adopted AP/switch/gateway: name, LED, radios, port overrides, ... (matched by MAC); live state and actions (restart, upgrade, PoE power-cycle) in status and annotations | `udev` |
+| `Device` | An adopted AP/switch/gateway: name, LED, radios, port overrides, ... (matched by MAC); live state and actions (restart, upgrade, PoE power-cycle) in status and annotations; firmware version in `spec.firmware` | `udev` |
 | `SiteSetting` | One site setting (`rest/setting/<key>`: ntp, mgmt, country, teleport, ...) | `uset` |
 | `UnifiObject` | Any other REST collection by name (WAN/VPN networks, VPN accounts, schedules, user groups, RADIUS profiles, routes, firewall groups, ...) | `uobj` |
 
@@ -253,7 +253,7 @@ as the current time. The operator acts once per action and token.
 | Annotation | Does | Refused (`Failed`) when |
 |---|---|---|
 | `unifi.imaustink.github.io/restart` | restarts the device | |
-| `unifi.imaustink.github.io/upgrade` | installs the firmware upgrade UniFi offers | no upgrade is available |
+| `unifi.imaustink.github.io/upgrade` | installs the firmware upgrade UniFi offers (for upgrades kept in git, see [Firmware](#firmware)) | no upgrade is available |
 | `unifi.imaustink.github.io/power-cycle-port.<idx>` | power-cycles PoE on port `<idx>` | the port doesn't exist, isn't PoE-capable, or has PoE off |
 | | | the device isn't on the controller (any action) |
 
@@ -294,6 +294,76 @@ actions:
 
   With `rbac.aggregateToDefaultRoles`, the built-in `edit` role already allows this and
   `view` allows reading the live state.
+
+### Firmware
+
+Two ways to upgrade a device's firmware (`spec.firmware` since 0.9.0):
+
+- **The GitOps way: `spec.firmware`.** Say which firmware the device should run, in git,
+  and let Argo CD (or Flux) sync it. The operator installs it when the controller offers it.
+
+  ```yaml
+  apiVersion: unifi.imaustink.github.io/v1alpha1
+  kind: Device
+  metadata:
+    name: office-switch
+  spec:
+    controllerRef: {name: home}
+    mac: "f4:e2:c6:00:00:02"
+    firmware:
+      version: "7.1.26"   # or "latest": whatever upgrade the controller offers
+  ```
+
+- **The one-off way: the `unifi.imaustink.github.io/upgrade` annotation** (see
+  [Device actions](#device-actions)) installs whatever upgrade is offered right now, with
+  nothing recorded in git.
+
+Unset, `spec.firmware` leaves firmware unmanaged (the default; `unifi-export` never writes
+it). When it is set:
+
+- **Only what's offered, never a downgrade.** When the device runs another version and the
+  controller offers exactly `version` as its upgrade (`status.observed.upgradeTo`), or any
+  upgrade for `latest`, the operator sends one `devmgr upgrade`. A version that isn't
+  offered, older or not out yet, is never installed: the `Firmware` condition says so, and
+  what is offered.
+- **Once per version.** The upgrade is recorded in `status.actions` as `firmware`, with the
+  version as its `request`, and emits an Event (`FirmwareUpgrade`, or
+  `FirmwareUpgradeFailed` when the controller refuses it). It isn't sent again while the
+  device is upgrading or while that record stands. If the upgrade fails, or the device comes
+  back on the old version, nothing is retried: change `spec.firmware` to try again (another
+  version, or remove it and set it again, which also clears the record), or use the
+  annotation.
+- **Observe mode** sends nothing; the condition says what Manage mode would do.
+
+The `Firmware` condition (only while `spec.firmware` is set):
+
+| Status | Reason | When |
+|---|---|---|
+| `True` | `UpToDate` | the device runs `version` (for `latest`: no upgrade is offered) |
+| `False` | `Upgrading` | an upgrade was sent, or the device is upgrading |
+| `False` | `NotOffered` | the controller doesn't offer `version`; the message says what it offers |
+| `False` | `UpgradePending` | Observe mode: Manage mode would upgrade |
+| `False` | `UpgradeFailed` | the upgrade was refused, or the device still runs the old version 15 minutes after it was sent |
+| `False` | `DeviceNotFound` | the device isn't on the controller |
+
+```yaml
+status:
+  actions:
+  - name: firmware
+    request: "7.1.26"
+    result: Succeeded
+    message: upgrade from 7.0.50 to 7.1.26 requested
+    time: "2026-12-02T10:00:01Z"
+  conditions:
+  - type: Firmware
+    status: "True"
+    reason: UpToDate
+    message: running 7.1.26
+```
+
+A program that wants a device upgraded the GitOps way (balsa's console opens a pull request
+setting `spec.firmware.version` to `status.observed.upgradeTo`) needs no UniFi credential
+and no write access to the cluster.
 
 ## Backups
 

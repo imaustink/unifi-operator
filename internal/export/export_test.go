@@ -76,6 +76,7 @@ func realistic(s *fake.Server) {
 	// A device (mostly state), settings with secrets, and generic objects.
 	s.Seed("device", map[string]any{"_id": "d-ap", "mac": "AA:BB:CC:00:00:01", "name": "Office AP", "model": "UAL6",
 		"led_override": "off", "uptime": float64(123), "snmp_location": "office", "x_authkey": "devkey",
+		"version": "6.6.77", "upgradable": true, "upgrade_to_firmware": "6.7.1",
 		"radio_table": []any{map[string]any{"radio": "ng", "channel": float64(1), "ht": float64(20), "tx_power_mode": "auto",
 			"min_rssi_enabled": true, "min_rssi": float64(-75), "nss": float64(2)}},
 		"port_overrides": []any{map[string]any{"port_idx": float64(8), "tagged_vlan_mgmt": "block_all"}}})
@@ -123,6 +124,10 @@ func TestExportRoundTripsThroughObserveMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkYAML(t, string(out))
+	// Firmware is left unmanaged: the export never pins a version.
+	if bytes.Contains(out, []byte("firmware:")) {
+		t.Error("export must not write spec.firmware")
+	}
 
 	checkFiles(t, res, len(all))
 
