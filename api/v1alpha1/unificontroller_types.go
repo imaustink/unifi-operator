@@ -60,6 +60,64 @@ type UnifiControllerSpec struct {
 	// +kubebuilder:default="10m"
 	// +optional
 	SyncInterval *metav1.Duration `json:"syncInterval,omitempty"`
+
+	// observeInterval is how often the live state of the site (status.site)
+	// and of its Devices (status.observed) is read: one stat/device, stat/sta
+	// and stat/health per interval, whatever the number of Devices. It is
+	// separate from syncInterval, which only paces drift correction. "0s"
+	// turns observation off and clears what was observed.
+	// +kubebuilder:default="1m"
+	// +optional
+	ObserveInterval *metav1.Duration `json:"observeInterval,omitempty"`
+}
+
+// ConditionObserved reports whether the last read of the live state
+// (observeInterval) worked. It is absent while observation is off.
+const ConditionObserved = "Observed"
+
+// WANState is the internet connection of a site (UniFi's stat/health
+// subsystems wan and www).
+type WANState struct {
+	// up is true when UniFi reports the WAN (or, without one, the internet) ok.
+	Up bool `json:"up"`
+	// ip is the WAN address.
+	// +optional
+	IP string `json:"ip,omitempty"`
+	// isp name, when UniFi knows it.
+	// +optional
+	ISP string `json:"isp,omitempty"`
+	// latencyMs to the internet.
+	// +optional
+	LatencyMs int32 `json:"latencyMs,omitempty"`
+	// downloadBps is the current download rate, in bytes per second.
+	// +optional
+	DownloadBps int64 `json:"downloadBps,omitempty"`
+	// uploadBps is the current upload rate, in bytes per second.
+	// +optional
+	UploadBps int64 `json:"uploadBps,omitempty"`
+	// uptime of the internet connection, in seconds.
+	// +optional
+	Uptime int64 `json:"uptime,omitempty"`
+	// availability is the WAN uptime percentage UniFi reports, e.g. "99.98".
+	// +optional
+	Availability string `json:"availability,omitempty"`
+}
+
+// ClientCounts counts the clients connected to a site.
+type ClientCounts struct {
+	Wired    int32 `json:"wired"`
+	Wireless int32 `json:"wireless"`
+}
+
+// SiteState is the live state of a site, refreshed every observeInterval.
+type SiteState struct {
+	// wan is unset when no gateway reports one.
+	// +optional
+	WAN *WANState `json:"wan,omitempty"`
+	// clients connected now.
+	Clients ClientCounts `json:"clients"`
+	// observedAt is when this was read.
+	ObservedAt metav1.Time `json:"observedAt"`
 }
 
 // UnifiControllerStatus is the observed state of a UnifiController.
@@ -67,6 +125,10 @@ type UnifiControllerStatus struct {
 	// version of the UniFi Network application.
 	// +optional
 	Version string `json:"version,omitempty"`
+
+	// site is the live state of the site, refreshed every observeInterval.
+	// +optional
+	Site *SiteState `json:"site,omitempty"`
 
 	// observedGeneration is the generation last checked.
 	// +optional

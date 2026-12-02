@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -110,6 +111,18 @@ type Protector interface {
 	Protected(current unifi.Object) string
 }
 
+// Actor is implemented by kinds that take one-off requests by annotation
+// (restart a device, ...). Requests aren't configuration: Act runs in Manage
+// and Observe mode alike, on every reconcile, before the desired state is
+// computed, and annotation changes trigger a reconcile.
+type Actor[T unifiv1alpha1.Managed] interface {
+	// Act carries out the requests on obj not acted on yet, records each in
+	// obj's status (written before Act returns, so a request is never
+	// repeated) and emits an Event for each. An error means it couldn't
+	// tell what to do (e.g. the API is down) and is retried.
+	Act(ctx context.Context, kube client.Client, rec events.EventRecorder, uc *unifi.Client, obj T) error
+}
+
 // protected returns why the kind's object current must not be written, or "".
 func (r *ManagedReconciler[T]) protected(current unifi.Object) string {
 	if p, ok := any(r.Kind).(Protector); ok && current != nil {
@@ -157,6 +170,8 @@ type ManagedReconciler[T unifiv1alpha1.Managed] struct {
 	Kind Kind[T]
 	// Connector builds UniFi clients; defaults to Connect.
 	Connector func(ctx context.Context, kube client.Client, namespace, name string) (*Connection, error)
+	// Recorder emits Events (for kinds that implement Actor); nil emits none.
+	Recorder events.EventRecorder
 }
 
 func (r *ManagedReconciler[T]) connect(ctx context.Context, ns, name string) (*Connection, error) {
@@ -186,6 +201,11 @@ func (r *ManagedReconciler[T]) Reconcile(ctx context.Context, req ctrl.Request) 
 	if controllerutil.AddFinalizer(obj, Finalizer) {
 		if err := r.Update(ctx, obj); err != nil {
 			return ctrl.Result{}, err
+		}
+	}
+	if a, ok := any(r.Kind).(Actor[T]); ok {
+		if err := a.Act(ctx, r.Client, r.Recorder, conn.Client, obj); err != nil {
+			return r.fail(ctx, obj, unifiv1alpha1.ReasonAPIError, err, retryShort)
 		}
 	}
 
@@ -458,7 +478,7 @@ func hashObject(o unifi.Object) string {
 // SetupWithManager registers the controller and the watches on its dependencies.
 func (r *ManagedReconciler[T]) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
-		For(r.Kind.New(), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(r.Kind.New(), builder.WithPredicates(r.changed())).
 		Named(r.Kind.Name()).
 		Watches(&unifiv1alpha1.UnifiController{},
 			handler.EnqueueRequestsFromMapFunc(r.dependents("UnifiController")),
@@ -469,6 +489,17 @@ func (r *ManagedReconciler[T]) SetupWithManager(mgr ctrl.Manager) error {
 		b = b.Watches(proto, handler.EnqueueRequestsFromMapFunc(r.dependents(kind)), builder.WithPredicates(dependencyChanged()))
 	}
 	return b.Complete(r)
+}
+
+// changed filters updates of the resources themselves. Status writes don't
+// change the generation, so they don't re-trigger. Action requests are
+// annotations, which don't change it either, so kinds that implement Actor
+// also reconcile on annotation changes.
+func (r *ManagedReconciler[T]) changed() predicate.Predicate {
+	if _, ok := any(r.Kind).(Actor[T]); ok {
+		return predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{})
+	}
+	return predicate.GenerationChangedPredicate{}
 }
 
 // dependents maps a changed dependency to the resources in its namespace that reference it.

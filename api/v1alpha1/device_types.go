@@ -76,12 +76,157 @@ type DeviceSpec struct {
 	PortOverrides []runtime.RawExtension `json:"portOverrides,omitempty"`
 }
 
+// Device states reported in status.observed.state, from UniFi's numeric state.
+const (
+	DeviceStateConnected       = "Connected"
+	DeviceStateDisconnected    = "Disconnected"
+	DeviceStateUpgrading       = "Upgrading"
+	DeviceStateProvisioning    = "Provisioning"
+	DeviceStateAdopting        = "Adopting"
+	DeviceStateHeartbeatMissed = "Heartbeat missed"
+	DeviceStateUnknown         = "Unknown"
+)
+
+// Results of a device action, in status.actions[].result.
+const (
+	ActionSucceeded = "Succeeded"
+	ActionFailed    = "Failed"
+)
+
+// PortPoE is the PoE state of a PoE-capable port.
+type PortPoE struct {
+	// capable is always true: ports without PoE have no poe.
+	Capable bool `json:"capable"`
+
+	// mode is UniFi's poe_mode: auto, off, pasv24, passthrough.
+	// +optional
+	Mode string `json:"mode,omitempty"`
+
+	// powerW is the power drawn, in watts, as UniFi reports it (e.g. "3.42").
+	// +optional
+	PowerW string `json:"powerW,omitempty"`
+}
+
+// PortClient is a wired client UniFi last saw on a switch or gateway port.
+type PortClient struct {
+	MAC string `json:"mac"`
+	// +optional
+	IP string `json:"ip,omitempty"`
+	// name is the client's alias in UniFi, or else its hostname.
+	// +optional
+	Name string `json:"name,omitempty"`
+}
+
+// DevicePort is one port of a switch or gateway (UniFi's port_table).
+type DevicePort struct {
+	Idx int32 `json:"idx"`
+	// +optional
+	Name string `json:"name,omitempty"`
+	Up   bool   `json:"up"`
+	// speed in Mbps (0 when down).
+	// +optional
+	Speed int32 `json:"speed,omitempty"`
+	// poe is set on PoE-capable ports only.
+	// +optional
+	PoE *PortPoE `json:"poe,omitempty"`
+	// clients are the wired clients UniFi last saw on this port.
+	// +optional
+	Clients []PortClient `json:"clients,omitempty"`
+}
+
+// WirelessClient is a client associated with an access point.
+type WirelessClient struct {
+	MAC string `json:"mac"`
+	// +optional
+	IP string `json:"ip,omitempty"`
+	// name is the client's alias in UniFi, or else its hostname.
+	// +optional
+	Name string `json:"name,omitempty"`
+	// +optional
+	ESSID string `json:"essid,omitempty"`
+	// signal in dBm.
+	// +optional
+	Signal int32 `json:"signal,omitempty"`
+	// +optional
+	RxBytes int64 `json:"rxBytes,omitempty"`
+	// +optional
+	TxBytes int64 `json:"txBytes,omitempty"`
+}
+
+// DeviceObserved is the live state of a device, read from the controller
+// every observeInterval of its UnifiController. It is never compared with the spec.
+type DeviceObserved struct {
+	// state: Connected, Disconnected, Upgrading, Provisioning, Adopting,
+	// Heartbeat missed or Unknown.
+	State string `json:"state"`
+	// model is UniFi's model code, e.g. U7PG2.
+	// +optional
+	Model string `json:"model,omitempty"`
+	// type is UniFi's device type: uap, usw, ugw, udm, uxg, ...
+	// +optional
+	Type string `json:"type,omitempty"`
+	// version is the firmware version.
+	// +optional
+	Version string `json:"version,omitempty"`
+	// upgradable is true when UniFi offers a firmware upgrade.
+	Upgradable bool `json:"upgradable"`
+	// upgradeTo is the firmware an upgrade would install.
+	// +optional
+	UpgradeTo string `json:"upgradeTo,omitempty"`
+	// +optional
+	IP string `json:"ip,omitempty"`
+	// uptime in seconds.
+	// +optional
+	Uptime int64 `json:"uptime,omitempty"`
+	// ports of a switch or gateway, by idx.
+	// +optional
+	Ports []DevicePort `json:"ports,omitempty"`
+	// clients associated with an access point.
+	// +optional
+	Clients []WirelessClient `json:"clients,omitempty"`
+	// observedAt is when this was read.
+	ObservedAt metav1.Time `json:"observedAt"`
+}
+
+// DeviceAction is the outcome of the latest request of one action.
+type DeviceAction struct {
+	// name of the action: restart, upgrade or power-cycle-port.<idx>.
+	Name string `json:"name"`
+	// request is the annotation value (token) that was acted on.
+	Request string `json:"request"`
+	// result: Succeeded or Failed.
+	Result string `json:"result"`
+	// +optional
+	Message string `json:"message,omitempty"`
+	// time the action was taken.
+	Time metav1.Time `json:"time"`
+}
+
+// DeviceStatus is the observed state of a Device.
+type DeviceStatus struct {
+	ManagedStatus `json:",inline"`
+
+	// observed is the device's live state, refreshed every observeInterval
+	// of its UnifiController. Unset while the device isn't on the controller.
+	// +optional
+	Observed *DeviceObserved `json:"observed,omitempty"`
+
+	// actions records the latest request of each action (the
+	// unifi.imaustink.github.io/restart, /upgrade and /power-cycle-port.<idx>
+	// annotations).
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Actions []DeviceAction `json:"actions,omitempty"`
+}
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=udev
 // +kubebuilder:printcolumn:name="MAC",type=string,JSONPath=`.spec.mac`
 // +kubebuilder:printcolumn:name="Name",type=string,JSONPath=`.spec.name`
 // +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.mode`
+// +kubebuilder:printcolumn:name="State",type=string,JSONPath=`.status.observed.state`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
@@ -97,11 +242,11 @@ type Device struct {
 	Spec DeviceSpec `json:"spec"`
 
 	// +optional
-	Status ManagedStatus `json:"status,omitzero"`
+	Status DeviceStatus `json:"status,omitzero"`
 }
 
 func (d *Device) GetManagedSpec() *ManagedSpec     { return &d.Spec.ManagedSpec }
-func (d *Device) GetManagedStatus() *ManagedStatus { return &d.Status }
+func (d *Device) GetManagedStatus() *ManagedStatus { return &d.Status.ManagedStatus }
 
 // +kubebuilder:object:root=true
 

@@ -34,6 +34,8 @@ type Server struct {
 	// sessions maps a TOKEN cookie to its CSRF token.
 	sessions map[string]string
 	logins   int
+	// devmgr records accepted cmd/devmgr commands.
+	devmgr []map[string]any
 }
 
 // Logins returns how many successful logins the server has seen.
@@ -124,7 +126,13 @@ func New(apiKey string) *Server {
 }
 
 // ServeHTTP implements http.Handler.
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handle(w, r) }
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/_fake/devmgr" && r.Method == http.MethodGet {
+		s.serveDevMgrLog(w, r)
+		return
+	}
+	s.handle(w, r)
+}
 
 // Seed inserts an object into site "default" without going through the API.
 func (s *Server) Seed(collection string, obj map[string]any) string {
@@ -241,6 +249,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		s.handleV2(w, r, "v2/"+c, id)
 	case s.handleExtra(w, r, parts):
 		// devices, settings and backups
+	case s.handleStats(w, r, parts):
+		// stat/sta, stat/health and cmd/devmgr
 	case len(parts) == 5 && parts[0] == apiPrefix && parts[3] == "stat" && parts[4] == "sysinfo": // /api/s/{site}/stat/sysinfo
 		s.ok(w, map[string]any{"version": "9.5.21", "name": "fake-console"})
 	case len(parts) == 5 && parts[0] == apiPrefix && parts[3] == "group" && parts[4] == "user" && r.Method == http.MethodPost:

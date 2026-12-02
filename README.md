@@ -14,7 +14,7 @@ that talks directly to the UniFi Network API.
 | `FirewallZone` | Zone-based firewall zone: a named set of networks (v2 API `firewall/zone`; networks by name) | `uzone` |
 | `FirewallPolicy` | Zone-based firewall policy: allow/block/reject from one zone to another, by IP and port (v2 API `firewall-policies`; zones by name) | `ufw` |
 | `DHCPReservation` | A client's fixed IP, alias, note and local DNS record (`user`) | `resv` |
-| `Device` | An adopted AP/switch/gateway: name, LED, radios, port overrides, ... (matched by MAC) | `udev` |
+| `Device` | An adopted AP/switch/gateway: name, LED, radios, port overrides, ... (matched by MAC); live state and actions (restart, upgrade, PoE power-cycle) in status and annotations | `udev` |
 | `SiteSetting` | One site setting (`rest/setting/<key>`: ntp, mgmt, country, teleport, ...) | `uset` |
 | `UnifiObject` | Any other REST collection by name (WAN/VPN networks, VPN accounts, schedules, user groups, RADIUS profiles, routes, firewall groups, ...) | `uobj` |
 
@@ -180,6 +180,121 @@ then ask Claude to bring your UniFi network under GitOps (or run `/unifi-operato
 Check `kubectl describe` for the `Ready` condition. Reasons: `Synced`,
 `ControllerNotReady`, `DependencyNotReady`, `InvalidSpec`, `AmbiguousMatch`, `APIError`.
 
+## Live state and device actions
+
+So that other programs (a dashboard, a web console) can show the network and act on it
+through the Kubernetes API alone, the operator also publishes live state in status and
+takes device actions as annotations.
+
+### Live state
+
+Every `observeInterval` (on the `UnifiController`, default `1m`; Helm value
+`unifiController.observeInterval`), the operator reads `stat/device`, `stat/sta` and
+`stat/health` **once per controller**, however many `Device`s there are, and writes:
+
+- **`UnifiController.status.site`**: the WAN and the client counts.
+
+  ```yaml
+  site:
+    wan:
+      up: true
+      ip: 203.0.113.7
+      isp: Example ISP
+      latencyMs: 11
+      downloadBps: 125000     # current rate, bytes per second
+      uploadBps: 25000
+      uptime: 86000           # seconds the internet has been up
+      availability: "99.98"   # WAN uptime percentage, when UniFi reports it
+    clients: {wired: 2, wireless: 1}
+    observedAt: "2026-12-02T10:00:00Z"
+  ```
+
+  `wan` is left out when no gateway reports one.
+
+- **`Device.status.observed`**: the device's own state, its ports (switches and
+  gateways) with the wired clients on each, and its wireless clients (access points).
+
+  ```yaml
+  observed:
+    state: Connected   # Connected, Disconnected, Upgrading, Provisioning, Adopting, Heartbeat missed, Unknown
+    model: US8P60
+    type: usw          # uap, usw, ugw, udm, uxg, ...
+    version: 7.0.50
+    upgradable: true
+    upgradeTo: 7.1.26
+    ip: 192.168.1.2
+    uptime: 3600
+    ports:
+    - idx: 1
+      name: Port 1
+      up: true
+      speed: 1000      # Mbps
+      poe: {capable: true, mode: auto, powerW: "4.20"}   # only on PoE ports
+      clients: [{mac: "00:11:22:33:44:01", ip: 192.168.1.50, name: nas}]
+    clients:           # on an access point
+    - {mac: "00:11:22:33:44:03", ip: 192.168.1.60, name: phone, essid: Home, signal: -52, rxBytes: 123456, txBytes: 654321}
+    observedAt: "2026-12-02T10:00:00Z"
+  ```
+
+  A client's `name` is its alias in UniFi, or else its hostname. `observed` is unset
+  while the device isn't on the controller.
+
+This is separate from `syncInterval`, which only paces drift correction: live state is
+written once per interval (one status write per `UnifiController` and per `Device`), and
+it works the same in `Manage` and `Observe` mode. The `Observed` condition on the
+`UnifiController` says whether the last read worked. `observeInterval: 0s` turns it off
+and clears `status.site` and every `status.observed`.
+
+### Device actions
+
+Annotate a `Device` to ask for an action. The value is a token: any non-empty string, such
+as the current time. The operator acts once per action and token.
+
+| Annotation | Does | Refused (`Failed`) when |
+|---|---|---|
+| `unifi.imaustink.github.io/restart` | restarts the device | |
+| `unifi.imaustink.github.io/upgrade` | installs the firmware upgrade UniFi offers | no upgrade is available |
+| `unifi.imaustink.github.io/power-cycle-port.<idx>` | power-cycles PoE on port `<idx>` | the port doesn't exist, isn't PoE-capable, or has PoE off |
+| | | the device isn't on the controller (any action) |
+
+```sh
+kubectl annotate device office-switch --overwrite \
+  unifi.imaustink.github.io/power-cycle-port.5="$(date -u +%FT%TZ)"
+```
+
+The outcome of the latest request of each action is in `status.actions`, and each one
+also emits an Event (`ActionSucceeded` or `ActionFailed`):
+
+```yaml
+actions:
+- name: power-cycle-port.5
+  request: "2026-12-02T10:00:00Z"   # the token acted on
+  result: Succeeded                 # or Failed
+  message: port 5 power-cycled
+  time: "2026-12-02T10:00:01Z"
+```
+
+- **Requests, not configuration.** Actions are carried out in `Manage` and `Observe` mode
+  alike, and annotation changes reconcile the `Device` right away.
+- **Once per token.** The operator acts when the annotation's token differs from
+  `status.actions[].request` for that action, and never removes the annotation (Argo CD may
+  own the object). To ask again, set a new token. A request the controller rejects, or
+  that can't reach it, is recorded as `Failed` and not retried.
+- **RBAC.** A program that requests actions needs `patch` on `devices` (for the
+  annotation) and `get`/`list`/`watch` to read the result; it never writes status:
+
+  ```yaml
+  - apiGroups: [unifi.imaustink.github.io]
+    resources: [devices, unificontrollers]
+    verbs: [get, list, watch]
+  - apiGroups: [unifi.imaustink.github.io]
+    resources: [devices]
+    verbs: [patch]
+  ```
+
+  With `rbac.aggregateToDefaultRoles`, the built-in `edit` role already allows this and
+  `view` allows reading the live state.
+
 ## Backups
 
 Configuration in git covers what you manage; a settings backup covers the rest (secrets the
@@ -248,7 +363,8 @@ make test-e2e    # full end-to-end run on a throwaway ferry cluster
 
 The end-to-end suite installs the chart, runs an in-memory UniFi API
 (`cmd/fake-unifi`) in the cluster, and checks creation, drift reverts, spec
-changes, secret rotation, adoption and both deletion policies. `hack/e2e.sh`
+changes, secret rotation, adoption, both deletion policies, live state and
+device actions. `hack/e2e.sh`
 drives it:
 
 ```sh
@@ -260,7 +376,9 @@ E2E_CLUSTER=current make test-e2e      # whatever kubectl points at
 
 The fake is useful on its own too: `FAKE_UNIFI_API_KEY=dev go run ./cmd/fake-unifi`
 serves the API on `:8080` for `make run` against
-`url: http://localhost:8080`.
+`url: http://localhost:8080`. Add `--demo` for live state to look at: a gateway, an
+8-port PoE switch (`f4:e2:c6:00:00:02`), an access point, a few clients and WAN health.
+It answers `cmd/devmgr` like a console and lists what it accepted at `GET /_fake/devmgr`.
 
 After editing `api/v1alpha1`, run `make manifests generate helm-sync`. CI fails
 if generated files are stale.

@@ -106,8 +106,21 @@ func waitReady(t *testing.T, kind, name string) {
 
 // fakeAPI talks to the in-cluster fake UniFi through a kubectl port-forward.
 type fakeAPI struct {
-	base string
-	stop func()
+	root, base string
+	stop       func()
+}
+
+// devmgr returns the cmd/devmgr commands the fake accepted (a fake-only endpoint).
+func (f *fakeAPI) devmgr() ([]map[string]any, error) {
+	req, _ := http.NewRequest(http.MethodGet, f.root+"/_fake/devmgr", nil)
+	req.Header.Set("X-API-KEY", apiKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var out []map[string]any
+	return out, json.NewDecoder(resp.Body).Decode(&out)
 }
 
 func portForward(t *testing.T) *fakeAPI {
@@ -135,7 +148,8 @@ func portForward(t *testing.T) *fakeAPI {
 	}()
 	select {
 	case port := <-portCh:
-		return &fakeAPI{base: "http://127.0.0.1:" + port + "/proxy/network/api/s/default/rest/", stop: func() {
+		return &fakeAPI{root: "http://127.0.0.1:" + port,
+			base: "http://127.0.0.1:" + port + "/proxy/network/api/s/default/rest/", stop: func() {
 			cancel()
 			_ = cmd.Wait()
 		}}
@@ -216,6 +230,7 @@ spec:
       - name: fake-unifi
         image: %[1]s
         imagePullPolicy: IfNotPresent
+        args: [--demo]
         env:
         - name: FAKE_UNIFI_API_KEY
           valueFrom: {secretKeyRef: {name: fake-unifi, key: api-key}}
@@ -259,7 +274,7 @@ func TestOperator(t *testing.T) {
 	if os.Getenv("E2E_KEEP") != "1" {
 		t.Cleanup(func() {
 			_, _ = tryRun("", "kubectl", "--context", kubeContext, "-n", namespace, "delete",
-				"portforwards,wirelessnetworks,networks,unificontrollers", "--all", "--wait=true", "--timeout=60s")
+				"devices,portforwards,wirelessnetworks,networks,unificontrollers", "--all", "--wait=true", "--timeout=60s")
 			_, _ = tryRun("", "helm", "--kube-context", kubeContext, "-n", namespace, "uninstall", "unifi-operator", "--wait")
 			_, _ = tryRun("", "kubectl", "--context", kubeContext, "delete", "namespace", namespace, "--wait=false")
 		})
@@ -277,6 +292,7 @@ func TestOperator(t *testing.T) {
 		"--set", "unifiController.username="+username,
 		"--set", "unifiController.password="+password,
 		"--set", "unifiController.syncInterval=10s",
+		"--set", "unifiController.observeInterval=5s",
 	)
 	kubectl(t, "rollout", "status", "deploy/fake-unifi", "--timeout=2m")
 
@@ -456,6 +472,45 @@ spec:
 		kubectl(t, "delete", "portforward", "watched", "--timeout=60s")
 		if _, err := api.one("portforward", "watched"); err != nil {
 			t.Fatalf("deleting an observed resource must leave the UniFi object: %v", err)
+		}
+	})
+
+	t.Run("live state is observed and device actions are carried out", func(t *testing.T) {
+		apply(t, `
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: Device
+metadata: {name: switch}
+spec:
+  controllerRef: {name: home}
+  mac: "f4:e2:c6:00:00:02"
+  mode: Observe
+`)
+		eventually(t, time.Minute, "live state", func() error {
+			state, _ := jsonpath("device", "switch", "{.status.observed.state}")
+			poe, _ := jsonpath("device", "switch", "{.status.observed.ports[0].poe.mode}")
+			wan, _ := jsonpath("unificontroller", "home", "{.status.site.wan.ip}")
+			if state != "Connected" || poe != "auto" || wan != "203.0.113.7" {
+				return fmt.Errorf("state=%q poe=%q wan=%q", state, poe, wan)
+			}
+			return nil
+		})
+		kubectl(t, "annotate", "device", "switch", "--overwrite",
+			"unifi.imaustink.github.io/power-cycle-port.1=2026-12-02T10:00:00Z",
+			"unifi.imaustink.github.io/power-cycle-port.2=2026-12-02T10:00:00Z")
+		eventually(t, time.Minute, "actions to be recorded", func() error {
+			ok, _ := jsonpath("device", "switch", `{.status.actions[?(@.name=="power-cycle-port.1")].result}`)
+			off, _ := jsonpath("device", "switch", `{.status.actions[?(@.name=="power-cycle-port.2")].result}`)
+			if ok != "Succeeded" || off != "Failed" {
+				return fmt.Errorf("port 1 %q, port 2 %q", ok, off)
+			}
+			return nil
+		})
+		cmds, err := api.devmgr()
+		if err != nil || len(cmds) != 1 || cmds[0]["cmd"] != "power-cycle" || cmds[0]["port_idx"] != float64(1) {
+			t.Fatalf("devmgr commands: %v %v", cmds, err)
+		}
+		if ev := kubectl(t, "get", "events", "--field-selector", "reason=ActionSucceeded"); !strings.Contains(ev, "power-cycle-port.1") {
+			t.Fatalf("no ActionSucceeded event:\n%s", ev)
 		}
 	})
 

@@ -99,14 +99,8 @@ func (c *Client) Devices() Store { return deviceStore{c} }
 
 type deviceStore struct{ c *Client }
 
-func (s deviceStore) Name() string { return "device" }
-func (s deviceStore) List(ctx context.Context) ([]Object, error) {
-	var env envelope
-	if err := s.c.do(ctx, http.MethodGet, s.c.sitePath("/stat/device"), nil, &env); err != nil {
-		return nil, err
-	}
-	return env.Data, nil
-}
+func (s deviceStore) Name() string                               { return "device" }
+func (s deviceStore) List(ctx context.Context) ([]Object, error) { return s.c.DeviceStats(ctx) }
 func (s deviceStore) Get(ctx context.Context, id string) (Object, error) {
 	return getFromList(ctx, s, id)
 }

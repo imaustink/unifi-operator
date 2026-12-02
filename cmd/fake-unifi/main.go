@@ -3,6 +3,9 @@
 //
 //	FAKE_UNIFI_API_KEY=dev go run ./cmd/fake-unifi --listen :8080
 //	FAKE_UNIFI_USERNAME=admin FAKE_UNIFI_PASSWORD=pw go run ./cmd/fake-unifi
+//
+// --demo seeds live devices, clients and WAN health. GET /_fake/devmgr (not
+// a UniFi endpoint) lists the cmd/devmgr commands it accepted.
 package main
 
 import (
@@ -19,6 +22,7 @@ import (
 func main() {
 	listen := flag.String("listen", ":8080", "address to listen on")
 	hideSecrets := flag.Bool("hide-secrets", false, "strip x_* fields from responses")
+	demo := flag.Bool("demo", false, "seed a gateway, a PoE switch, an access point, clients and WAN health")
 	flag.Parse()
 
 	key := os.Getenv("FAKE_UNIFI_API_KEY")
@@ -29,6 +33,9 @@ func main() {
 	s := fake.New(key)
 	s.Username, s.Password = user, pass
 	s.HideSecrets = *hideSecrets
+	if *demo {
+		s.SeedDemo()
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })

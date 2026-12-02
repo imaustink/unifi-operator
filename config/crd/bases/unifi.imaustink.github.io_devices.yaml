@@ -26,6 +26,9 @@ spec:
     - jsonPath: .spec.mode
       name: Mode
       type: string
+    - jsonPath: .status.observed.state
+      name: State
+      type: string
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
@@ -216,9 +219,43 @@ spec:
             - mac
             type: object
           status:
-            description: ManagedStatus is the observed state common to every synced
-              resource.
+            description: DeviceStatus is the observed state of a Device.
             properties:
+              actions:
+                description: |-
+                  actions records the latest request of each action (the
+                  unifi.imaustink.github.io/restart, /upgrade and /power-cycle-port.<idx>
+                  annotations).
+                items:
+                  description: DeviceAction is the outcome of the latest request of
+                    one action.
+                  properties:
+                    message:
+                      type: string
+                    name:
+                      description: 'name of the action: restart, upgrade or power-cycle-port.<idx>.'
+                      type: string
+                    request:
+                      description: request is the annotation value (token) that was
+                        acted on.
+                      type: string
+                    result:
+                      description: 'result: Succeeded or Failed.'
+                      type: string
+                    time:
+                      description: time the action was taken.
+                      format: date-time
+                      type: string
+                  required:
+                  - name
+                  - request
+                  - result
+                  - time
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               adopted:
                 description: adopted is true when the object already existed on the
                   controller and was taken over by name.
@@ -292,6 +329,136 @@ spec:
                   sync.
                 format: date-time
                 type: string
+              observed:
+                description: |-
+                  observed is the device's live state, refreshed every observeInterval
+                  of its UnifiController. Unset while the device isn't on the controller.
+                properties:
+                  clients:
+                    description: clients associated with an access point.
+                    items:
+                      description: WirelessClient is a client associated with an access
+                        point.
+                      properties:
+                        essid:
+                          type: string
+                        ip:
+                          type: string
+                        mac:
+                          type: string
+                        name:
+                          description: name is the client's alias in UniFi, or else
+                            its hostname.
+                          type: string
+                        rxBytes:
+                          format: int64
+                          type: integer
+                        signal:
+                          description: signal in dBm.
+                          format: int32
+                          type: integer
+                        txBytes:
+                          format: int64
+                          type: integer
+                      required:
+                      - mac
+                      type: object
+                    type: array
+                  ip:
+                    type: string
+                  model:
+                    description: model is UniFi's model code, e.g. U7PG2.
+                    type: string
+                  observedAt:
+                    description: observedAt is when this was read.
+                    format: date-time
+                    type: string
+                  ports:
+                    description: ports of a switch or gateway, by idx.
+                    items:
+                      description: DevicePort is one port of a switch or gateway (UniFi's
+                        port_table).
+                      properties:
+                        clients:
+                          description: clients are the wired clients UniFi last saw
+                            on this port.
+                          items:
+                            description: PortClient is a wired client UniFi last saw
+                              on a switch or gateway port.
+                            properties:
+                              ip:
+                                type: string
+                              mac:
+                                type: string
+                              name:
+                                description: name is the client's alias in UniFi,
+                                  or else its hostname.
+                                type: string
+                            required:
+                            - mac
+                            type: object
+                          type: array
+                        idx:
+                          format: int32
+                          type: integer
+                        name:
+                          type: string
+                        poe:
+                          description: poe is set on PoE-capable ports only.
+                          properties:
+                            capable:
+                              description: 'capable is always true: ports without
+                                PoE have no poe.'
+                              type: boolean
+                            mode:
+                              description: 'mode is UniFi''s poe_mode: auto, off,
+                                pasv24, passthrough.'
+                              type: string
+                            powerW:
+                              description: powerW is the power drawn, in watts, as
+                                UniFi reports it (e.g. "3.42").
+                              type: string
+                          required:
+                          - capable
+                          type: object
+                        speed:
+                          description: speed in Mbps (0 when down).
+                          format: int32
+                          type: integer
+                        up:
+                          type: boolean
+                      required:
+                      - idx
+                      - up
+                      type: object
+                    type: array
+                  state:
+                    description: |-
+                      state: Connected, Disconnected, Upgrading, Provisioning, Adopting,
+                      Heartbeat missed or Unknown.
+                    type: string
+                  type:
+                    description: 'type is UniFi''s device type: uap, usw, ugw, udm,
+                      uxg, ...'
+                    type: string
+                  upgradable:
+                    description: upgradable is true when UniFi offers a firmware upgrade.
+                    type: boolean
+                  upgradeTo:
+                    description: upgradeTo is the firmware an upgrade would install.
+                    type: string
+                  uptime:
+                    description: uptime in seconds.
+                    format: int64
+                    type: integer
+                  version:
+                    description: version is the firmware version.
+                    type: string
+                required:
+                - observedAt
+                - state
+                - upgradable
+                type: object
               observedGeneration:
                 description: observedGeneration is the generation last successfully
                   synced.

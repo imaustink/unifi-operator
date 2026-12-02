@@ -202,7 +202,9 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "dhcpreservation")
 		os.Exit(1)
 	}
-	if err := controller.NewDeviceReconciler(mgr.GetClient()).SetupWithManager(mgr); err != nil {
+	deviceReconciler := controller.NewDeviceReconciler(mgr.GetClient())
+	deviceReconciler.Recorder = mgr.GetEventRecorder("unifi-operator")
+	if err := deviceReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "device")
 		os.Exit(1)
 	}
