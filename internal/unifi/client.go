@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -393,4 +394,31 @@ func (c *Client) CreateClientRecord(ctx context.Context, obj Object) (Object, er
 		return nil, &APIError{StatusCode: http.StatusOK, Code: "error", Message: msg, Method: http.MethodPost, Path: path}
 	}
 	return resp.Data[0].Data[0], nil
+}
+
+// stat reads /api/s/<site>/stat/<name>.
+func (c *Client) stat(ctx context.Context, name string) ([]Object, error) {
+	var env envelope
+	if err := c.do(ctx, http.MethodGet, c.sitePath("/stat/%s", name), nil, &env); err != nil {
+		return nil, err
+	}
+	return env.Data, nil
+}
+
+// DeviceStats lists the site's devices with their live state (stat/device):
+// state, firmware, port_table, uptime, ...
+func (c *Client) DeviceStats(ctx context.Context) ([]Object, error) { return c.stat(ctx, "device") }
+
+// ActiveClients lists the clients connected now (stat/sta).
+func (c *Client) ActiveClients(ctx context.Context) ([]Object, error) { return c.stat(ctx, "sta") }
+
+// Health lists the site's subsystems (stat/health): wan, www, lan, wlan, vpn.
+func (c *Client) Health(ctx context.Context) ([]Object, error) { return c.stat(ctx, "health") }
+
+// DevMgr sends a device manager command (cmd/devmgr), e.g. restart, upgrade
+// or power-cycle. args are sent next to cmd.
+func (c *Client) DevMgr(ctx context.Context, cmd string, args Object) error {
+	body := Object{"cmd": cmd}
+	maps.Copy(body, args)
+	return c.do(ctx, http.MethodPost, c.sitePath("/cmd/devmgr"), body, &envelope{})
 }

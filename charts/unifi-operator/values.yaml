@@ -49,6 +49,9 @@ unifiController:
   apiStyle: UnifiOS
   insecureSkipVerify: true
   syncInterval: 10m
+  # -- How often the live state of devices, clients and WAN is read into
+  # status (default 1m when unset; "0s" turns it off).
+  observeInterval: ""
   # -- How to authenticate: "credentials" (a local admin's username and
   # password; works on every controller version, recommended) or "apiKey"
   # (not accepted on the classic API by every firmware).

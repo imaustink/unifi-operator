@@ -14,14 +14,20 @@ import (
 // +kubebuilder:rbac:groups=unifi.imaustink.github.io,resources=devices,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=unifi.imaustink.github.io,resources=devices/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=unifi.imaustink.github.io,resources=devices/finalizers,verbs=update
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // DeviceKind maps Device to adopted UniFi devices, matched by MAC. Devices are
-// never created or deleted by the operator.
-type DeviceKind struct{}
+// never created or deleted by the operator. Devices also take action
+// requests by annotation (see Act); their live state is written by the
+// UnifiController reconciler.
+type DeviceKind struct {
+	acted *actedTokens
+}
 
-// NewDeviceReconciler returns the Device reconciler.
+// NewDeviceReconciler returns the Device reconciler. Set Recorder to emit
+// an Event for each action.
 func NewDeviceReconciler(c client.Client) *ManagedReconciler[*unifiv1alpha1.Device] {
-	return &ManagedReconciler[*unifiv1alpha1.Device]{Client: c, Kind: DeviceKind{}}
+	return &ManagedReconciler[*unifiv1alpha1.Device]{Client: c, Kind: DeviceKind{acted: &actedTokens{}}}
 }
 
 func (DeviceKind) Name() string                                    { return "device" }

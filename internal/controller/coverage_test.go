@@ -79,7 +79,7 @@ func TestDevice(t *testing.T) {
 	r := NewDeviceReconciler(e.kube)
 	e.reconcile(r, "office-ap")
 	e.get(dev, "office-ap")
-	if c := ready(t, &dev.Status); c.Status != metav1.ConditionTrue || dev.Status.ID != id {
+	if c := ready(t, &dev.Status.ManagedStatus); c.Status != metav1.ConditionTrue || dev.Status.ID != id {
 		t.Fatalf("not ready/bound: %s %+v", c.Message, dev.Status)
 	}
 	o := object(e, "device", id)
@@ -108,7 +108,7 @@ func TestDevice(t *testing.T) {
 	}
 	e.reconcile(r, "ghost")
 	e.get(ghost, "ghost")
-	if c := ready(t, &ghost.Status); c.Reason != unifiv1alpha1.ReasonInvalidSpec || len(e.api.Objects("device")) != 1 {
+	if c := ready(t, &ghost.Status.ManagedStatus); c.Reason != unifiv1alpha1.ReasonInvalidSpec || len(e.api.Objects("device")) != 1 {
 		t.Fatalf("unknown device must not be created, got %s", c.Reason)
 	}
 

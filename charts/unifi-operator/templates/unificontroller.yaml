@@ -43,6 +43,9 @@ spec:
   apiStyle: {{ .apiStyle }}
   insecureSkipVerify: {{ .insecureSkipVerify }}
   syncInterval: {{ .syncInterval }}
+  {{- with .observeInterval }}
+  observeInterval: {{ . }}
+  {{- end }}
   {{- if eq .auth "credentials" }}
   credentialsSecretRef:
     name: {{ $secretName }}
