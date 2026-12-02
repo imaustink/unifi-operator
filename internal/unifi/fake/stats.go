@@ -70,7 +70,8 @@ func (s *Server) list(collection string) []map[string]any {
 
 // handleDevMgr implements restart, upgrade and power-cycle like a console:
 // the device must exist, an upgrade needs one to be available (and installs
-// it at once), and a power cycle needs a PoE port with PoE on.
+// it at once, or with SlowUpgrades leaves the device Upgrading until
+// FinishUpgrades), and a power cycle needs a PoE port with PoE on.
 func (s *Server) handleDevMgr(w http.ResponseWriter, r *http.Request) {
 	var cmd map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&cmd); err != nil {
@@ -95,8 +96,11 @@ func (s *Server) handleDevMgr(w http.ResponseWriter, r *http.Request) {
 			fail(w, "api.err.NoUpgradeAvailable")
 			return
 		}
-		dev["version"], dev["upgradable"] = dev["upgrade_to_firmware"], false
-		delete(dev, "upgrade_to_firmware")
+		if s.SlowUpgrades {
+			dev["state"] = float64(4) // upgrading, until FinishUpgrades
+			break
+		}
+		installUpgrade(dev)
 	case "power-cycle":
 		idx, _ := cmd["port_idx"].(float64)
 		if p := port(dev, idx); p == nil || p["port_poe"] != true || p["poe_mode"] == poeOff {
@@ -109,6 +113,23 @@ func (s *Server) handleDevMgr(w http.ResponseWriter, r *http.Request) {
 	}
 	s.devmgr = append(s.devmgr, cmd)
 	s.ok(w)
+}
+
+func installUpgrade(dev map[string]any) {
+	dev["version"], dev["upgradable"], dev["state"] = dev["upgrade_to_firmware"], false, float64(1)
+	delete(dev, "upgrade_to_firmware")
+}
+
+// FinishUpgrades completes the upgrades started while SlowUpgrades was set:
+// each upgrading device runs the version it was offered and is connected again.
+func (s *Server) FinishUpgrades() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.collections["device"] {
+		if d["state"] == float64(4) {
+			installUpgrade(d)
+		}
+	}
 }
 
 func port(dev map[string]any, idx float64) map[string]any {

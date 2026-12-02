@@ -10,6 +10,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,10 +29,18 @@ const (
 	ActionRestart = "restart"
 	// ActionUpgrade installs the firmware upgrade UniFi offers.
 	ActionUpgrade = "upgrade"
+	// ActionFirmware is the status.actions entry of upgrades made for
+	// spec.firmware (not an annotation).
+	ActionFirmware = "firmware"
 	// ActionPowerCyclePort, followed by a port index, power-cycles PoE on that port.
 	ActionPowerCyclePort = "power-cycle-port."
 
 	poeModeOff = "off"
+
+	// upgradeGrace is how long after sending a firmware upgrade a device
+	// that still runs the old version (and isn't upgrading yet) is taken to
+	// be about to start, rather than to have failed.
+	upgradeGrace = 15 * time.Minute
 )
 
 // actedTokens remembers, per Device UID and action, the last token acted on.
@@ -57,6 +66,12 @@ func (a *actedTokens) mark(dev *unifiv1alpha1.Device, name, token string) {
 	}
 }
 
+func (a *actedTokens) forget(dev *unifiv1alpha1.Device, name string) {
+	if a != nil {
+		a.m.Delete(a.key(dev, name))
+	}
+}
+
 type actionRequest struct{ name, token string }
 
 // pendingActions returns the action annotations whose token hasn't been acted on, by name.
@@ -79,16 +94,23 @@ func (k DeviceKind) pendingActions(dev *unifiv1alpha1.Device) []actionRequest {
 	return out
 }
 
-// Act carries out restart, upgrade and power-cycle-port.<idx> requests.
+// Act carries out restart, upgrade and power-cycle-port.<idx> requests, and
+// the upgrade spec.firmware asks for (see firmware).
 func (k DeviceKind) Act(ctx context.Context, kube client.Client, rec events.EventRecorder, uc *unifi.Client,
 	dev *unifiv1alpha1.Device) error {
 	pending := k.pendingActions(dev)
-	if len(pending) == 0 {
+	if len(pending) == 0 && dev.Spec.Firmware == nil {
+		if meta.RemoveStatusCondition(&dev.Status.Conditions, unifiv1alpha1.ConditionFirmware) {
+			// spec.firmware was removed: forget the firmware record too, so
+			// setting it again tries again.
+			removeAction(&dev.Status.Actions, ActionFirmware)
+			k.acted.forget(dev, ActionFirmware)
+		}
 		return nil
 	}
 	devices, err := uc.DeviceStats(ctx)
 	if err != nil {
-		return fmt.Errorf("reading devices for %s: %w", pending[0].name, err)
+		return fmt.Errorf("reading devices: %w", err)
 	}
 	var live unifi.Object
 	for _, d := range devices {
@@ -96,6 +118,7 @@ func (k DeviceKind) Act(ctx context.Context, kube client.Client, rec events.Even
 			live = d
 		}
 	}
+	upgradeSent := false
 	for _, req := range pending {
 		result, eventType, reason := unifiv1alpha1.ActionSucceeded, corev1.EventTypeNormal, "ActionSucceeded"
 		msg, err := runAction(ctx, uc, dev.Spec.MAC, live, req.name)
@@ -103,16 +126,30 @@ func (k DeviceKind) Act(ctx context.Context, kube client.Client, rec events.Even
 			result, eventType, reason, msg = unifiv1alpha1.ActionFailed, corev1.EventTypeWarning, "ActionFailed", err.Error()
 		}
 		k.acted.mark(dev, req.name, req.token)
+		upgradeSent = upgradeSent || (req.name == ActionUpgrade && err == nil)
 		if rec != nil {
 			rec.Eventf(dev, nil, eventType, reason, req.name, "%s: %s", req.name, msg)
 		}
-		orig := dev.DeepCopy()
-		setAction(&dev.Status.Actions, unifiv1alpha1.DeviceAction{Name: req.name, Request: req.token, Result: result,
-			Message: msg, Time: metav1.NewTime(time.Now().Truncate(time.Second))})
-		// A merge patch: written now, whatever else changes in this reconcile.
-		if err := kube.Status().Patch(ctx, dev, client.MergeFrom(orig)); err != nil {
-			return fmt.Errorf("recording %s: %w", req.name, err)
+		if err := k.record(ctx, kube, dev, unifiv1alpha1.DeviceAction{Name: req.name, Request: req.token, Result: result,
+			Message: msg}); err != nil {
+			return err
 		}
+	}
+	if dev.Spec.Firmware == nil {
+		return nil
+	}
+	return k.firmware(ctx, kube, rec, uc, dev, live, upgradeSent)
+}
+
+// record writes a to dev's status.actions at once, with a merge patch, so
+// it's saved whatever else happens in this reconcile.
+func (k DeviceKind) record(ctx context.Context, kube client.Client, dev *unifiv1alpha1.Device,
+	a unifiv1alpha1.DeviceAction) error {
+	orig := dev.DeepCopy()
+	a.Time = metav1.NewTime(time.Now().Truncate(time.Second))
+	setAction(&dev.Status.Actions, a)
+	if err := kube.Status().Patch(ctx, dev, client.MergeFrom(orig)); err != nil {
+		return fmt.Errorf("recording %s: %w", a.Name, err)
 	}
 	return nil
 }
@@ -177,4 +214,114 @@ func setAction(actions *[]unifiv1alpha1.DeviceAction, a unifiv1alpha1.DeviceActi
 	}
 	*actions = append(*actions, a)
 	sort.Slice(*actions, func(i, j int) bool { return (*actions)[i].Name < (*actions)[j].Name })
+}
+
+// removeAction drops the entry named name.
+func removeAction(actions *[]unifiv1alpha1.DeviceAction, name string) {
+	for i := range *actions {
+		if (*actions)[i].Name == name {
+			*actions = append((*actions)[:i], (*actions)[i+1:]...)
+			return
+		}
+	}
+}
+
+func findAction(actions []unifiv1alpha1.DeviceAction, name string) *unifiv1alpha1.DeviceAction {
+	for i := range actions {
+		if actions[i].Name == name {
+			return &actions[i]
+		}
+	}
+	return nil
+}
+
+// firmware works towards spec.firmware and sets the Firmware condition.
+//
+// The device is upgraded only to a version the controller offers (never
+// downgraded), once per version: the attempt is recorded in status.actions
+// as firmware, with the version as its request, and not repeated while that
+// record stands, whatever the outcome. In Observe mode nothing is sent and
+// the condition says what Manage mode would do. upgradeSent means an
+// upgrade annotation was acted on in this reconcile (live predates it).
+func (k DeviceKind) firmware(ctx context.Context, kube client.Client, rec events.EventRecorder, uc *unifi.Client,
+	dev *unifiv1alpha1.Device, live unifi.Object, upgradeSent bool) error {
+	want := dev.Spec.Firmware.Version
+	cond := metav1.Condition{Type: unifiv1alpha1.ConditionFirmware, Status: metav1.ConditionFalse,
+		ObservedGeneration: dev.Generation}
+	set := func(reason, format string, args ...any) error {
+		cond.Reason, cond.Message = reason, fmt.Sprintf(format, args...)
+		if reason == unifiv1alpha1.ReasonUpToDate {
+			cond.Status = metav1.ConditionTrue
+		}
+		meta.SetStatusCondition(&dev.Status.Conditions, cond)
+		return nil
+	}
+	if live == nil {
+		return set(unifiv1alpha1.ReasonDeviceNotFound, "device %s is not on the controller", dev.Spec.MAC)
+	}
+	running, offered, upgradable := str(live, "version"), str(live, "upgrade_to_firmware"), live["upgradable"] == true
+	if !upgradable {
+		offered = ""
+	}
+	latest := want == unifiv1alpha1.FirmwareLatest
+	switch {
+	case running == want:
+		return set(unifiv1alpha1.ReasonUpToDate, "running %s", running)
+	case latest && !upgradable:
+		return set(unifiv1alpha1.ReasonUpToDate, "running %s; the controller offers no upgrade", running)
+	}
+	target := want
+	if latest {
+		target = offered
+	}
+	if deviceState(live["state"]) == unifiv1alpha1.DeviceStateUpgrading || upgradeSent {
+		return set(unifiv1alpha1.ReasonUpgrading, "upgrading from %s", running)
+	}
+	if a := findAction(dev.Status.Actions, ActionFirmware); (a != nil && a.Request == target) ||
+		k.acted.seen(dev, ActionFirmware, target) {
+		if a != nil && a.Result == unifiv1alpha1.ActionFailed {
+			return set(unifiv1alpha1.ReasonUpgradeFailed,
+				"upgrade to %s failed: %s; change spec.firmware (or remove it and set it again) to try again", target, a.Message)
+		}
+		when := ""
+		if a != nil {
+			when = " at " + a.Time.UTC().Format(time.RFC3339)
+			if time.Since(a.Time.Time) < upgradeGrace {
+				return set(unifiv1alpha1.ReasonUpgrading, "upgrade from %s to %s requested%s", running, target, when)
+			}
+		}
+		return set(unifiv1alpha1.ReasonUpgradeFailed,
+			"upgrade to %s was sent%s but the device runs %s; change spec.firmware (or remove it and set it again) to try again",
+			target, when, running)
+	}
+	if offered == "" || (!latest && offered != want) {
+		what := "no upgrade"
+		if offered != "" {
+			what = offered
+		}
+		return set(unifiv1alpha1.ReasonNotOffered,
+			"running %s; %s is not offered (the controller offers %s); the operator never downgrades", running, want, what)
+	}
+	if dev.Spec.Mode == unifiv1alpha1.ModeObserve {
+		return set(unifiv1alpha1.ReasonUpgradePending, "running %s; Manage mode would upgrade to %s", running, target)
+	}
+
+	result, eventType, reason := unifiv1alpha1.ActionSucceeded, corev1.EventTypeNormal, "FirmwareUpgrade"
+	msg := fmt.Sprintf("upgrade from %s to %s requested", running, target)
+	if err := uc.DevMgr(ctx, "upgrade", unifi.Object{"mac": dev.Spec.MAC}); err != nil {
+		result, eventType, reason, msg = unifiv1alpha1.ActionFailed, corev1.EventTypeWarning, "FirmwareUpgradeFailed", err.Error()
+	}
+	k.acted.mark(dev, ActionFirmware, target)
+	if rec != nil {
+		rec.Eventf(dev, nil, eventType, reason, ActionFirmware, "firmware: %s", msg)
+	}
+	if err := k.record(ctx, kube, dev, unifiv1alpha1.DeviceAction{Name: ActionFirmware, Request: target,
+		Result: result, Message: msg}); err != nil {
+		return err
+	}
+	if result == unifiv1alpha1.ActionFailed {
+		return set(unifiv1alpha1.ReasonUpgradeFailed,
+			"upgrade to %s failed: %s; change spec.firmware (or remove it and set it again) to try again", target, msg)
+	}
+	return set(unifiv1alpha1.ReasonUpgrading, "upgrade from %s to %s requested", running, target)
 }
