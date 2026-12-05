@@ -187,6 +187,22 @@ func (f *fakeAPI) do(method, path string, body any) ([]map[string]any, error) {
 	return env.Data, nil
 }
 
+// wireGuardPeers lists the peers of WireGuard server network id (v2 API, bare JSON).
+func (f *fakeAPI) wireGuardPeers(id string) ([]map[string]any, error) {
+	req, _ := http.NewRequest(http.MethodGet, f.root+"/proxy/network/v2/api/site/default/wireguard/"+id+"/users", nil)
+	req.Header.Set("X-API-KEY", apiKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("listing peers of %s: %s", id, resp.Status)
+	}
+	var out []map[string]any
+	return out, json.NewDecoder(resp.Body).Decode(&out)
+}
+
 func (f *fakeAPI) byName(collection, name string) ([]map[string]any, error) {
 	all, err := f.do(http.MethodGet, collection, nil)
 	if err != nil {
@@ -274,7 +290,9 @@ func TestOperator(t *testing.T) {
 	if os.Getenv("E2E_KEEP") != "1" {
 		t.Cleanup(func() {
 			_, _ = tryRun("", "kubectl", "--context", kubeContext, "-n", namespace, "delete",
-				"devices,portforwards,wirelessnetworks,networks,unificontrollers", "--all", "--wait=true", "--timeout=60s")
+				"wireguardpeers", "--all", "--wait=true", "--timeout=60s")
+			_, _ = tryRun("", "kubectl", "--context", kubeContext, "-n", namespace, "delete",
+				"devices,portforwards,wirelessnetworks,networks,unifiobjects,unificontrollers", "--all", "--wait=true", "--timeout=60s")
 			_, _ = tryRun("", "helm", "--kube-context", kubeContext, "-n", namespace, "uninstall", "unifi-operator", "--wait")
 			_, _ = tryRun("", "kubectl", "--context", kubeContext, "delete", "namespace", namespace, "--wait=false")
 		})
@@ -561,6 +579,65 @@ spec:
 			if !strings.Contains(out, want) {
 				t.Errorf("export output is missing %q:\n%s", want, out)
 			}
+		}
+	})
+
+	t.Run("a WireGuard peer is added to a server declared as a UnifiObject", func(t *testing.T) {
+		apply(t, `
+apiVersion: v1
+kind: Secret
+metadata: {name: wireguard}
+stringData:
+  server-key: aGVsbG8taGVsbG8taGVsbG8taGVsbG8taGVsbG8taGU=
+  laptop-psk: cHNrLXBzay1wc2stcHNrLXBzay1wc2stcHNrLXBzay0=
+---
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: UnifiObject
+metadata: {name: wireguard}
+spec:
+  controllerRef: {name: home}
+  collection: networkconf
+  name: WireGuard
+  fields:
+    purpose: remote-user-vpn
+    vpn_type: wireguard-server
+    ip_subnet: 192.168.3.1/24
+    local_port: 51820
+    wireguard_interface: wan
+  secretFields:
+    x_wireguard_private_key: {name: wireguard, key: server-key}
+---
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: WireGuardPeer
+metadata: {name: laptop}
+spec:
+  controllerRef: {name: home}
+  serverRef: {name: wireguard}
+  interfaceIP: 192.168.3.2
+  publicKey: bGFwdG9wLWxhcHRvcC1sYXB0b3AtbGFwdG9wLWxhcHQ=
+  allowedIPs: [10.10.0.0/24]
+  presharedKeySecretRef: {name: wireguard, key: laptop-psk}
+`)
+		var server string
+		eventually(t, time.Minute, "the peer to be created", func() error {
+			if r, _ := jsonpath("wireguardpeer", "laptop", `{.status.conditions[?(@.type=="Ready")].reason}`); r != "Synced" {
+				return fmt.Errorf("WireGuardPeer Ready reason %q", r)
+			}
+			server, _ = jsonpath("unifiobject", "wireguard", "{.status.id}")
+			peers, err := api.wireGuardPeers(server)
+			if err != nil || len(peers) != 1 {
+				return fmt.Errorf("peers of %s: %v %v", server, peers, err)
+			}
+			p := peers[0]
+			if p["name"] != "laptop" || p["interface_ip"] != "192.168.3.2" ||
+				p["preshared_key"] != "cHNrLXBzay1wc2stcHNrLXBzay1wc2stcHNrLXBzay0=" {
+				return fmt.Errorf("peer: %v", p)
+			}
+			return nil
+		})
+		kubectl(t, "delete", "wireguardpeer", "laptop", "--timeout=60s")
+		if peers, err := api.wireGuardPeers(server); err != nil || len(peers) != 0 {
+			t.Fatalf("the peer should be deleted from UniFi: %v %v", peers, err)
 		}
 	})
 

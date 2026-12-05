@@ -1,6 +1,6 @@
 {
   "name": "unifi-operator",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Bring an existing UniFi network under GitOps with unifi-operator: export, Observe, verify, Manage",
   "author": {
     "name": "imaustink",

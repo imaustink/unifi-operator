@@ -22,6 +22,9 @@ resources:
 # default, aiding admins in cluster management. Those roles are
 # not used by the unifi-operator itself. You can comment the following lines
 # if you do not want those helpers be installed with your Project.
+- wireguardpeer_admin_role.yaml
+- wireguardpeer_editor_role.yaml
+- wireguardpeer_viewer_role.yaml
 - firewallpolicy_admin_role.yaml
 - firewallpolicy_editor_role.yaml
 - firewallpolicy_viewer_role.yaml
