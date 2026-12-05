@@ -567,12 +567,27 @@ spec:
 	})
 
 	t.Run("unifi-export runs from the operator image", func(t *testing.T) {
-		out, err := tryRun("", "kubectl", "--context", kubeContext, "-n", namespace, "run", "unifi-export",
-			"--image="+operatorImage, "--image-pull-policy=IfNotPresent", "--restart=Never", "--rm", "-i", "--quiet",
-			"--env=UNIFI_API_KEY="+apiKey, "--command", "--",
+		// A plain pod, read with kubectl logs once it has finished. kubectl run -i
+		// --rm attaches after the container starts, and lost all of the output
+		// when the export finished first (seen once in CI, 2026-12-05).
+		kubectl(t, "run", "unifi-export", "--image="+operatorImage, "--image-pull-policy=IfNotPresent",
+			"--restart=Never", "--env=UNIFI_API_KEY="+apiKey, "--command", "--",
 			"/unifi-export", "--url", "http://fake-unifi:8080", "--namespace", namespace)
-		if err != nil {
-			t.Fatalf("unifi-export: %v\n%s", err, out)
+		t.Cleanup(func() {
+			_, _ = tryRun("", "kubectl", "--context", kubeContext, "-n", namespace,
+				"delete", "pod", "unifi-export", "--ignore-not-found", "--wait=false")
+		})
+		var phase string
+		eventually(t, 2*time.Minute, "unifi-export to finish", func() error {
+			phase, _ = jsonpath("pod", "unifi-export", "{.status.phase}")
+			if phase != "Succeeded" && phase != "Failed" {
+				return fmt.Errorf("phase %q", phase)
+			}
+			return nil
+		})
+		out := kubectl(t, "logs", "unifi-export")
+		if phase != "Succeeded" {
+			t.Fatalf("unifi-export: pod %s\n%s", phase, out)
 		}
 		for _, want := range []string{"kind: PortForward", "name: legacy", "mode: Observe",
 			"deletionPolicy: Orphan", "kind: Network", "name: IoT"} {
