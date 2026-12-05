@@ -225,7 +225,11 @@ spec:
   has it with the changes applied. A pre-shared key set in the UI survives updates when
   `presharedKeySecretRef` is unset; when set, the key is owned and rotating the Secret
   pushes it.
-- Deleting a peer whose server is already gone just releases the finalizer.
+- The peer records its server's id in `status.serverID`, and deleting the peer uses
+  that id. So the peer is removed from the controller even when the server's
+  `UnifiObject` is gone first (deleted with `deletionPolicy: Orphan`, so the network
+  stays) or `serverRef` has changed. If the server network itself is gone, its peers
+  went with it, and deleting just releases the finalizer.
 
 ## Live state and device actions
 

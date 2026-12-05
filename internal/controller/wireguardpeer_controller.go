@@ -52,8 +52,19 @@ func (WireGuardPeerKind) Dependencies(p *unifiv1alpha1.WireGuardPeer) []Dependen
 
 // Store: the peers of the resource's server. A server that can't be found
 // reads as not found, so a peer whose server is gone can still be deleted.
+//
+// While the peer is being deleted, the server is the one recorded in
+// status.serverID at the last sync, not whatever serverRef or serverName
+// resolve to now: the UnifiObject may have been deleted with deletionPolicy
+// Orphan (the network stays on the controller), or serverRef changed.
 func (k WireGuardPeerKind) Store(uc *unifi.Client, p *unifiv1alpha1.WireGuardPeer) unifi.Store {
 	return uc.WireGuardPeers(func(ctx context.Context) (string, error) {
+		if id := p.Status.ServerID; id != "" && !p.DeletionTimestamp.IsZero() {
+			if _, err := uc.Get(ctx, "networkconf", id); err != nil {
+				return "", err // ErrNotFound when the network is gone too
+			}
+			return id, nil
+		}
 		srv, err := k.server(ctx, uc, p)
 		var se *SpecError
 		if errors.As(err, &se) {
@@ -62,6 +73,7 @@ func (k WireGuardPeerKind) Store(uc *unifi.Client, p *unifiv1alpha1.WireGuardPee
 		if err != nil {
 			return "", err
 		}
+		p.Status.ServerID = srv.ID()
 		return srv.ID(), nil
 	})
 }
@@ -125,6 +137,7 @@ func (k WireGuardPeerKind) Desired(ctx context.Context, kube client.Client, uc *
 	if err != nil {
 		return nil, err
 	}
+	p.Status.ServerID = srv.ID()
 	ip := net.ParseIP(s.InterfaceIP)
 	if ip == nil || ip.To4() == nil {
 		return nil, invalidSpec("interfaceIP %q is not an IPv4 address", s.InterfaceIP)

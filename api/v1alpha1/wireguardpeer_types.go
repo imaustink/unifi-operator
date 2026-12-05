@@ -101,11 +101,23 @@ type WireGuardPeer struct {
 	Spec WireGuardPeerSpec `json:"spec"`
 
 	// +optional
-	Status ManagedStatus `json:"status,omitzero"`
+	Status WireGuardPeerStatus `json:"status,omitzero"`
+}
+
+// WireGuardPeerStatus is the usual status plus the server the peer lives on.
+type WireGuardPeerStatus struct {
+	ManagedStatus `json:",inline"`
+
+	// serverID is the UniFi id of the WireGuard server network the peer was
+	// last synced to. Deleting the peer uses it, so the peer is removed even
+	// when the server's UnifiObject is gone (deleted with deletionPolicy
+	// Orphan) or serverRef has changed.
+	// +optional
+	ServerID string `json:"serverID,omitempty"`
 }
 
 func (p *WireGuardPeer) GetManagedSpec() *ManagedSpec     { return &p.Spec.ManagedSpec }
-func (p *WireGuardPeer) GetManagedStatus() *ManagedStatus { return &p.Status }
+func (p *WireGuardPeer) GetManagedStatus() *ManagedStatus { return &p.Status.ManagedStatus }
 
 // +kubebuilder:object:root=true
 

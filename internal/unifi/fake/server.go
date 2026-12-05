@@ -187,6 +187,13 @@ func (s *Server) Mutate(collection, id string, fn func(map[string]any)) {
 	}
 }
 
+// Remove deletes an object, simulating its deletion in the UniFi UI.
+func (s *Server) Remove(collection, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.collections[collection], id)
+}
+
 // Count returns the number of requests seen for "METHOD collection".
 func (s *Server) Count(method, collection string) int {
 	s.mu.Lock()

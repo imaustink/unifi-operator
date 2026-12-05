@@ -65,7 +65,7 @@ func TestWireGuardPeerLifecycle(t *testing.T) {
 	// create, through the batch endpoint
 	e.reconcile(r, "laptop")
 	e.get(p, "laptop")
-	if c := ready(t, &p.Status); c.Status != metav1.ConditionTrue {
+	if c := ready(t, &p.Status.ManagedStatus); c.Status != metav1.ConditionTrue {
 		t.Fatalf("not ready: %s", c.Message)
 	}
 	objs := e.api.Objects(wgPeers)
@@ -159,7 +159,7 @@ func TestWireGuardPeerObserve(t *testing.T) {
 	r := NewWireGuardPeerReconciler(e.kube)
 	e.reconcile(r, "tablet")
 	e.get(p, "tablet")
-	c := ready(t, &p.Status)
+	c := ready(t, &p.Status.ManagedStatus)
 	if p.Status.ID != id || c.Reason != unifiv1alpha1.ReasonDriftDetected ||
 		len(p.Status.PendingChanges) != 1 || p.Status.PendingChanges[0] != "allowed_ips" {
 		t.Fatalf("expected DriftDetected on allowed_ips, got %s %v (%s)", c.Reason, p.Status.PendingChanges, c.Message)
@@ -206,7 +206,7 @@ func TestWireGuardPeerInvalid(t *testing.T) {
 			seedWGServer(e)
 			e.reconcile(NewWireGuardPeerReconciler(e.kube), "x")
 			e.get(p, "x")
-			if c := ready(t, &p.Status); c.Reason != tc.reason {
+			if c := ready(t, &p.Status.ManagedStatus); c.Reason != tc.reason {
 				t.Fatalf("expected %s, got %s: %s", tc.reason, c.Reason, c.Message)
 			}
 			if len(e.api.Objects(wgPeers)) != 0 {
@@ -216,22 +216,23 @@ func TestWireGuardPeerInvalid(t *testing.T) {
 	}
 }
 
-// Deleting a peer whose server is already gone releases the finalizer.
-func TestWireGuardPeerServerGone(t *testing.T) {
+// syncedPeer creates the server and a peer bound to it, and returns the peer.
+func syncedPeer(t *testing.T) (*env, *ManagedReconciler[*unifiv1alpha1.WireGuardPeer], *unifiv1alpha1.WireGuardPeer) {
+	t.Helper()
 	p := wgPeer("laptop")
 	e := newEnv(t, wgServerObject(), p)
 	seedWGServer(e)
 	r := NewWireGuardPeerReconciler(e.kube)
 	e.reconcile(r, "laptop")
 	e.get(p, "laptop")
-	if p.Status.ID == "" {
-		t.Fatal("expected the peer to be created")
+	if p.Status.ID == "" || p.Status.ServerID != wgNet {
+		t.Fatalf("expected a peer on %s, status %+v", wgNet, p.Status)
 	}
-	var o unifiv1alpha1.UnifiObject
-	e.get(&o, "wireguard")
-	if err := e.kube.Delete(e.ctx, &o); err != nil {
-		t.Fatal(err)
-	}
+	return e, r, p
+}
+
+func deletePeer(t *testing.T, e *env, r *ManagedReconciler[*unifiv1alpha1.WireGuardPeer], p *unifiv1alpha1.WireGuardPeer) {
+	t.Helper()
 	if err := e.kube.Delete(e.ctx, p); err != nil {
 		t.Fatal(err)
 	}
@@ -239,4 +240,55 @@ func TestWireGuardPeerServerGone(t *testing.T) {
 	if err := e.kube.Get(e.ctx, types.NamespacedName{Namespace: ns, Name: "laptop"}, p); err == nil {
 		t.Fatal("expected the resource to be gone after finalizer removal")
 	}
+}
+
+// The server's UnifiObject is deleted with deletionPolicy Orphan, so the
+// network stays on the controller: deleting the peer still removes it there,
+// through status.serverID.
+func TestWireGuardPeerServerObjectGone(t *testing.T) {
+	e, r, p := syncedPeer(t)
+	var o unifiv1alpha1.UnifiObject
+	e.get(&o, "wireguard")
+	if err := e.kube.Delete(e.ctx, &o); err != nil {
+		t.Fatal(err)
+	}
+	deletePeer(t, e, r, p)
+	if objs := e.api.Objects(wgPeers); len(objs) != 0 {
+		t.Fatalf("expected the peer deleted from the controller, got %v", objs)
+	}
+}
+
+// serverRef changed after the peer was made: the delete goes to the server
+// the peer is on, not the new one.
+func TestWireGuardPeerServerRefChanged(t *testing.T) {
+	e, r, p := syncedPeer(t)
+	e.api.Seed("networkconf", map[string]any{"_id": "net-wg2", "name": "WireGuard 2", "purpose": "remote-user-vpn",
+		"vpn_type": "wireguard-server", "ip_subnet": "192.168.3.1/24"})
+	other := wgServerObject()
+	other.Name, other.Spec.Name, other.Status.ID = "wireguard-2", "WireGuard 2", "net-wg2"
+	other.ResourceVersion = ""
+	if err := e.kube.Create(e.ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	p.Spec.ServerRef.Name = "wireguard-2"
+	if err := e.kube.Update(e.ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	deletePeer(t, e, r, p)
+	if objs := e.api.Objects(wgPeers); len(objs) != 0 {
+		t.Fatalf("expected the peer deleted from its original server, got %v", objs)
+	}
+}
+
+// The server network itself is gone from the controller, peers and all:
+// deleting the peer releases the finalizer.
+func TestWireGuardPeerServerGone(t *testing.T) {
+	e, r, p := syncedPeer(t)
+	var o unifiv1alpha1.UnifiObject
+	e.get(&o, "wireguard")
+	if err := e.kube.Delete(e.ctx, &o); err != nil {
+		t.Fatal(err)
+	}
+	e.api.Remove("networkconf", wgNet)
+	deletePeer(t, e, r, p)
 }

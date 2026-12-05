@@ -206,8 +206,8 @@ spec:
             - message: set exactly one of serverRef and serverName
               rule: has(self.serverRef) != has(self.serverName)
           status:
-            description: ManagedStatus is the observed state common to every synced
-              resource.
+            description: WireGuardPeerStatus is the usual status plus the server the
+              peer lives on.
             properties:
               adopted:
                 description: adopted is true when the object already existed on the
@@ -298,6 +298,13 @@ spec:
                 description: |-
                   secretHash is a hash of secret-sourced values last written, used to detect rotations
                   when the controller does not return secrets.
+                type: string
+              serverID:
+                description: |-
+                  serverID is the UniFi id of the WireGuard server network the peer was
+                  last synced to. Deleting the peer uses it, so the peer is removed even
+                  when the server's UnifiObject is gone (deleted with deletionPolicy
+                  Orphan) or serverRef has changed.
                 type: string
             type: object
         required:
