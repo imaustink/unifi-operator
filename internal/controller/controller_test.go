@@ -65,7 +65,8 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 		WithStatusSubresource(&unifiv1alpha1.UnifiController{}, &unifiv1alpha1.PortForward{},
 			&unifiv1alpha1.Network{}, &unifiv1alpha1.WirelessNetwork{}, &unifiv1alpha1.DHCPReservation{},
 			&unifiv1alpha1.Device{}, &unifiv1alpha1.SiteSetting{}, &unifiv1alpha1.UnifiObject{},
-			&unifiv1alpha1.NATRule{}, &unifiv1alpha1.FirewallZone{}, &unifiv1alpha1.FirewallPolicy{}).
+			&unifiv1alpha1.NATRule{}, &unifiv1alpha1.FirewallZone{}, &unifiv1alpha1.FirewallPolicy{},
+			&unifiv1alpha1.WireGuardPeer{}).
 		Build()
 	return &env{t: t, ctx: context.Background(), kube: kube, api: api}
 }

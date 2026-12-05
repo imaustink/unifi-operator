@@ -1,0 +1,23 @@
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: WireGuardPeer
+metadata:
+  labels:
+    app.kubernetes.io/name: unifi-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: laptop
+spec:
+  controllerRef:
+    name: home
+  # A UnifiObject (collection networkconf) declaring the WireGuard server
+  # network. Or serverName: the UniFi name of an existing server.
+  serverRef:
+    name: wireguard
+  interfaceIP: 192.168.3.2
+  # The peer's public key ("wg pubkey" of its private key).
+  publicKey: bGFwdG9wLWxhcHRvcC1sYXB0b3AtbGFwdG9wLWxhcHQ=
+  # Extra subnets routed to the peer; leave empty for a single device.
+  allowedIPs: []
+  # Optional: a pre-shared key ("wg genpsk") from a Secret.
+  # presharedKeySecretRef:
+  #   name: wireguard
+  #   key: laptop-psk

@@ -13,6 +13,7 @@ that talks directly to the UniFi Network API.
 | `NATRule` | Settings > Routing > NAT / Policy Engine > NAT: masquerade, source and destination NAT (v2 API `nat`, matched by description) | `unat` |
 | `FirewallZone` | Zone-based firewall zone: a named set of networks (v2 API `firewall/zone`; networks by name) | `uzone` |
 | `FirewallPolicy` | Zone-based firewall policy: allow/block/reject from one zone to another, by IP and port (v2 API `firewall-policies`; zones by name) | `ufw` |
+| `WireGuardPeer` | A peer ("client") of a WireGuard VPN server: tunnel address, public key, allowed IPs, pre-shared key from a Secret (v2 API `wireguard/<server>/users`, matched by name within the server) | `uwg` |
 | `DHCPReservation` | A client's fixed IP, alias, note and local DNS record (`user`) | `resv` |
 | `Device` | An adopted AP/switch/gateway: name, LED, radios, port overrides, ... (matched by MAC); live state and actions (restart, upgrade, PoE power-cycle) in status and annotations; firmware version in `spec.firmware` | `udev` |
 | `SiteSetting` | One site setting (`rest/setting/<key>`: ntp, mgmt, country, teleport, ...) | `uset` |
@@ -175,10 +176,60 @@ then ask Claude to bring your UniFi network under GitOps (or run `/unifi-operato
 - **Secrets.** API keys and WiFi passphrases come from Secrets in the same namespace.
   Rotating a passphrase Secret pushes the new value immediately.
 - **References.** `WirelessNetwork.spec.networkRef` waits (`DependencyNotReady`) until the
-  referenced `Network` has synced, then binds to its id.
+  referenced `Network` has synced, then binds to its id. `WireGuardPeer.spec.serverRef`
+  does the same with a `UnifiObject` that declares the server network.
 
 Check `kubectl describe` for the `Ready` condition. Reasons: `Synced`,
 `ControllerNotReady`, `DependencyNotReady`, `InvalidSpec`, `AmbiguousMatch`, `APIError`.
+
+## WireGuard VPN
+
+A WireGuard server is a network (`purpose: remote-user-vpn`, `vpn_type: wireguard-server`),
+so it is declared as a `UnifiObject` of collection `networkconf`. Its peers ("clients" in the
+UI) are `WireGuardPeer`s that point at it with `serverRef`:
+
+```yaml
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: UnifiObject
+metadata: {name: wireguard}
+spec:
+  controllerRef: {name: home}
+  collection: networkconf
+  name: WireGuard
+  fields:
+    purpose: remote-user-vpn
+    vpn_type: wireguard-server
+    ip_subnet: 192.168.3.1/24
+    local_port: 51820
+    wireguard_interface: wan
+  secretFields:
+    x_wireguard_private_key: {name: wireguard, key: server-private-key}
+---
+apiVersion: unifi.imaustink.github.io/v1alpha1
+kind: WireGuardPeer
+metadata: {name: laptop}
+spec:
+  controllerRef: {name: home}
+  serverRef: {name: wireguard}       # or serverName: <UniFi network name>
+  interfaceIP: 192.168.3.2           # inside the server's ip_subnet
+  publicKey: <wg pubkey output>
+  allowedIPs: []                     # extra subnets behind the peer, if it routes any
+  presharedKeySecretRef: {name: wireguard, key: laptop-psk}   # optional
+```
+
+- The peer waits (`DependencyNotReady`) until the `UnifiObject` has synced, then works
+  on the server with that id. A server that isn't a WireGuard server, or an
+  `interfaceIP` outside its subnet, is `InvalidSpec`.
+- Peers are adopted by `spec.name` (default `metadata.name`) among the server's peers.
+- The peer endpoints only take whole peers, so updates send the peer as the controller
+  has it with the changes applied. A pre-shared key set in the UI survives updates when
+  `presharedKeySecretRef` is unset; when set, the key is owned and rotating the Secret
+  pushes it.
+- The peer records its server's id in `status.serverID`, and deleting the peer uses
+  that id. So the peer is removed from the controller even when the server's
+  `UnifiObject` is gone first (deleted with `deletionPolicy: Orphan`, so the network
+  stays) or `serverRef` has changed. If the server network itself is gone, its peers
+  went with it, and deleting just releases the finalizer.
 
 ## Live state and device actions
 
@@ -433,8 +484,8 @@ make test-e2e    # full end-to-end run on a throwaway ferry cluster
 
 The end-to-end suite installs the chart, runs an in-memory UniFi API
 (`cmd/fake-unifi`) in the cluster, and checks creation, drift reverts, spec
-changes, secret rotation, adoption, both deletion policies, live state and
-device actions. `hack/e2e.sh`
+changes, secret rotation, adoption, both deletion policies, live state,
+device actions and WireGuard peers. `hack/e2e.sh`
 drives it:
 
 ```sh

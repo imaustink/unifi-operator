@@ -187,6 +187,13 @@ func (s *Server) Mutate(collection, id string, fn func(map[string]any)) {
 	}
 }
 
+// Remove deletes an object, simulating its deletion in the UniFi UI.
+func (s *Server) Remove(collection, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.collections[collection], id)
+}
+
 // Count returns the number of requests seen for "METHOD collection".
 func (s *Server) Count(method, collection string) int {
 	s.mu.Lock()
@@ -249,6 +256,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case len(parts) == 5 && parts[0] == "v2" && parts[4] == "apgroups": // /v2/api/site/{site}/apgroups
 		writeJSON(w, http.StatusOK, s.apGroups)
+	case s.serveWireGuardPeers(w, r, parts):
+		// /v2/api/site/{site}/wireguard/{networkId}/users[/batch|/batch_delete]
 	case len(parts) >= 5 && parts[0] == "v2" && v2Collection(parts[4:]) != "":
 		// /v2/api/site/{site}/{collection}[/{id}], collection possibly "firewall/zone"
 		c := v2Collection(parts[4:])
@@ -607,6 +616,92 @@ func (s *Server) handleSetting(w http.ResponseWriter, r *http.Request, key, id s
 		obj["_id"], obj["site_id"] = id, siteID
 		s.collections["setting"][id] = obj
 		s.ok(w, maps.Clone(obj))
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+// WireGuardPeers is the fake's key for the peers of WireGuard server network
+// networkID, for Objects, Seed, Mutate and Count. Count also takes the
+// batch endpoints, e.g. Count("PUT", WireGuardPeers(id)+"/batch").
+func WireGuardPeers(networkID string) string { return "v2/wireguard/" + networkID + "/users" }
+
+// serveWireGuardPeers serves /v2/api/site/{site}/wireguard/{networkId}/users
+// and its batch endpoints. It reports whether the path was one of them.
+func (s *Server) serveWireGuardPeers(w http.ResponseWriter, r *http.Request, parts []string) bool {
+	if len(parts) < 7 || parts[0] != "v2" || parts[4] != "wireguard" || parts[6] != "users" {
+		return false
+	}
+	s.Requests[r.Method+" "+strings.Join(append([]string{WireGuardPeers(parts[5])}, parts[7:]...), "/")]++
+	s.handleWireGuardPeers(w, r, parts[5], strings.Join(parts[7:], "/"))
+	return true
+}
+
+// handleWireGuardPeers serves a WireGuard server's peers like Network 9/10:
+// a GET of the list (bare JSON), and batches only: POST batch creates, PUT
+// batch replaces whole peers (a peer sent without preshared_key loses it),
+// POST batch_delete takes ids. The network must be a WireGuard server.
+func (s *Server) handleWireGuardPeers(w http.ResponseWriter, r *http.Request, networkID, op string) {
+	k := WireGuardPeers(networkID)
+	notFound := func(msg string) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"code": "api.err.ObjectNotFound", "message": msg})
+	}
+	badRequest := func(msg string) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "api.err.InvalidPayload", "message": msg})
+	}
+	if n := s.collections["networkconf"][networkID]; n == nil || n["vpn_type"] != "wireguard-server" {
+		notFound("api.err.ObjectNotFound")
+		return
+	}
+	switch {
+	case r.Method == http.MethodGet && op == "":
+		out := make([]map[string]any, 0, len(s.collections[k]))
+		for _, o := range s.collections[k] {
+			out = append(out, maps.Clone(o))
+		}
+		writeJSON(w, http.StatusOK, out)
+	case (r.Method == http.MethodPost || r.Method == http.MethodPut) && op == "batch":
+		var peers []map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&peers); err != nil {
+			badRequest(err.Error())
+			return
+		}
+		out := make([]map[string]any, 0, len(peers))
+		for _, p := range peers {
+			if _, ok := p["allowed_ips"].([]any); !ok {
+				badRequest("allowed_ips must be a list")
+				return
+			}
+			if p["public_key"] == nil || p["interface_ip"] == nil {
+				badRequest("public_key and interface_ip are required")
+				return
+			}
+			id, _ := p["_id"].(string)
+			if r.Method == http.MethodPut {
+				if _, ok := s.collections[k][id]; !ok {
+					notFound("api.err.ObjectNotFound")
+					return
+				}
+			} else {
+				delete(p, "_id")
+			}
+			delete(p, "site_id")
+			p["network_id"] = networkID
+			id = s.insert(k, p)
+			delete(s.collections[k][id], "site_id") // v2 peers carry no site_id
+			out = append(out, maps.Clone(s.collections[k][id]))
+		}
+		writeJSON(w, http.StatusOK, out)
+	case r.Method == http.MethodPost && op == "batch_delete":
+		var ids []string
+		if err := json.NewDecoder(r.Body).Decode(&ids); err != nil {
+			badRequest(err.Error())
+			return
+		}
+		for _, id := range ids {
+			delete(s.collections[k], id)
+		}
+		writeJSON(w, http.StatusOK, []any{})
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}

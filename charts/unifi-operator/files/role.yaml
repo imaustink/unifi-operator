@@ -31,6 +31,7 @@ rules:
   - portforwards
   - sitesettings
   - unifiobjects
+  - wireguardpeers
   - wirelessnetworks
   verbs:
   - get
@@ -50,6 +51,7 @@ rules:
   - portforwards/finalizers
   - sitesettings/finalizers
   - unifiobjects/finalizers
+  - wireguardpeers/finalizers
   - wirelessnetworks/finalizers
   verbs:
   - update
@@ -66,6 +68,7 @@ rules:
   - sitesettings/status
   - unificontrollers/status
   - unifiobjects/status
+  - wireguardpeers/status
   - wirelessnetworks/status
   verbs:
   - get
