@@ -109,6 +109,42 @@ type ClientCounts struct {
 	Wireless int32 `json:"wireless"`
 }
 
+// RemoteAccessServer is one way into a site from away.
+type RemoteAccessServer struct {
+	// type is wireguard, openvpn or l2tp for a remote-user VPN server (its
+	// vpn_type without "-server"), or teleport.
+	Type string `json:"type"`
+	// name of the server's network in UniFi; "Teleport" for Teleport.
+	Name string `json:"name"`
+	// subnet the server gives its clients addresses in, e.g. 192.168.5.1/24.
+	// +optional
+	Subnet string `json:"subnet,omitempty"`
+	// port the server listens on, when it has one of its own.
+	// +optional
+	Port int32 `json:"port,omitempty"`
+	// clients connected through it now.
+	// +optional
+	Clients []RemoteAccessClient `json:"clients,omitempty"`
+}
+
+// RemoteAccessClient is a client connected through a RemoteAccessServer.
+type RemoteAccessClient struct {
+	// name UniFi shows for the client.
+	// +optional
+	Name string `json:"name,omitempty"`
+	// ip is the client's address in the server's subnet.
+	// +optional
+	IP string `json:"ip,omitempty"`
+	// uptime is how long it has been connected, in seconds.
+	// +optional
+	Uptime int64 `json:"uptime,omitempty"`
+	// rxBytes and txBytes it has received and sent, as UniFi counts them.
+	// +optional
+	RxBytes int64 `json:"rxBytes,omitempty"`
+	// +optional
+	TxBytes int64 `json:"txBytes,omitempty"`
+}
+
 // SiteState is the live state of a site, refreshed every observeInterval.
 type SiteState struct {
 	// wan is unset when no gateway reports one.
@@ -116,6 +152,13 @@ type SiteState struct {
 	WAN *WANState `json:"wan,omitempty"`
 	// clients connected now.
 	Clients ClientCounts `json:"clients"`
+	// remoteAccess lists the ways into the site from away that are turned on:
+	// remote-user VPN servers (WireGuard, OpenVPN, L2TP) and UniFi Teleport,
+	// each with the clients connected through it now. Unset when the
+	// controller doesn't say (its client list, v2 clients/active, couldn't be
+	// read).
+	// +optional
+	RemoteAccess []RemoteAccessServer `json:"remoteAccess,omitempty"`
 	// observedAt is when this was read.
 	ObservedAt metav1.Time `json:"observedAt"`
 }

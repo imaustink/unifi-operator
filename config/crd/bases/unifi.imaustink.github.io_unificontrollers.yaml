@@ -228,6 +228,68 @@ spec:
                     description: observedAt is when this was read.
                     format: date-time
                     type: string
+                  remoteAccess:
+                    description: |-
+                      remoteAccess lists the ways into the site from away that are turned on:
+                      remote-user VPN servers (WireGuard, OpenVPN, L2TP) and UniFi Teleport,
+                      each with the clients connected through it now. Unset when the
+                      controller doesn't say (its client list, v2 clients/active, couldn't be
+                      read).
+                    items:
+                      description: RemoteAccessServer is one way into a site from
+                        away.
+                      properties:
+                        clients:
+                          description: clients connected through it now.
+                          items:
+                            description: RemoteAccessClient is a client connected
+                              through a RemoteAccessServer.
+                            properties:
+                              ip:
+                                description: ip is the client's address in the server's
+                                  subnet.
+                                type: string
+                              name:
+                                description: name UniFi shows for the client.
+                                type: string
+                              rxBytes:
+                                description: rxBytes and txBytes it has received and
+                                  sent, as UniFi counts them.
+                                format: int64
+                                type: integer
+                              txBytes:
+                                format: int64
+                                type: integer
+                              uptime:
+                                description: uptime is how long it has been connected,
+                                  in seconds.
+                                format: int64
+                                type: integer
+                            type: object
+                          type: array
+                        name:
+                          description: name of the server's network in UniFi; "Teleport"
+                            for Teleport.
+                          type: string
+                        port:
+                          description: port the server listens on, when it has one
+                            of its own.
+                          format: int32
+                          type: integer
+                        subnet:
+                          description: subnet the server gives its clients addresses
+                            in, e.g. 192.168.5.1/24.
+                          type: string
+                        type:
+                          description: |-
+                            type is wireguard, openvpn or l2tp for a remote-user VPN server (its
+                            vpn_type without "-server"), or teleport.
+                          type: string
+                      required:
+                      - name
+                      - type
+                      type: object
+                    type: array
                   wan:
                     description: wan is unset when no gateway reports one.
                     properties:

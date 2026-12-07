@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,9 +34,16 @@ func observeInterval(uc *unifiv1alpha1.UnifiController) time.Duration {
 // liveState is one read of a site's live state.
 type liveState struct {
 	devices, clients, health []unifi.Object
+	// For status.site.remoteAccess: the networks (for the VPN servers), the
+	// teleport setting and the v2 client list; remote is false when any of
+	// them couldn't be read.
+	networks, teleport, clientsV2 []unifi.Object
+	remote                        bool
 }
 
-// readLive reads stat/device, stat/sta and stat/health once.
+// readLive reads stat/device, stat/sta and stat/health once, and what
+// status.site.remoteAccess needs. Those last are best-effort: a controller
+// without them (v2 clients/active is Network 7.x and later) is still observed.
 func readLive(ctx context.Context, uc *unifi.Client) (*liveState, error) {
 	var l liveState
 	var err error
@@ -48,6 +56,14 @@ func readLive(ctx context.Context, uc *unifi.Client) (*liveState, error) {
 	if l.health, err = uc.Health(ctx); err != nil {
 		return nil, err
 	}
+	var errN, errT, errC error
+	l.networks, errN = uc.List(ctx, "networkconf")
+	l.teleport, errT = uc.Settings("teleport").List(ctx)
+	l.clientsV2, errC = uc.ClientsV2(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	l.remote = errN == nil && errT == nil && errC == nil
 	return &l, nil
 }
 
@@ -183,6 +199,9 @@ func siteState(l *liveState, now metav1.Time) *unifiv1alpha1.SiteState {
 			s.Clients.Wireless++
 		}
 	}
+	if l.remote {
+		s.RemoteAccess = remoteAccess(l)
+	}
 	sub := map[string]unifi.Object{}
 	for _, h := range l.health {
 		sub[str(h, "subsystem")] = h
@@ -219,6 +238,61 @@ func siteState(l *liveState, now metav1.Time) *unifiv1alpha1.SiteState {
 	}
 	s.WAN = w
 	return s
+}
+
+// remoteAccess lists the remote-user VPN servers and Teleport that are on,
+// each with the clients of the v2 client list in its subnet (or, for
+// Teleport, of type TELEPORT).
+func remoteAccess(l *liveState) []unifiv1alpha1.RemoteAccessServer {
+	type srv struct {
+		unifiv1alpha1.RemoteAccessServer
+		net *net.IPNet
+	}
+	var servers []srv
+	add := func(s unifiv1alpha1.RemoteAccessServer) {
+		_, n, _ := net.ParseCIDR(s.Subnet)
+		servers = append(servers, srv{s, n})
+	}
+	for _, n := range l.networks {
+		if str(n, "purpose") != "remote-user-vpn" || n["enabled"] == false {
+			continue
+		}
+		add(unifiv1alpha1.RemoteAccessServer{Type: strings.TrimSuffix(str(n, "vpn_type"), "-server"), Name: n.Name(),
+			Subnet: str(n, "ip_subnet"), Port: int32(integer(n["local_port"]))})
+	}
+	for _, t := range l.teleport {
+		if t["enabled"] == true {
+			add(unifiv1alpha1.RemoteAccessServer{Type: "teleport", Name: "Teleport", Subnet: str(t, "subnet_cidr")})
+		}
+	}
+	sort.SliceStable(servers, func(i, j int) bool { return servers[i].Name < servers[j].Name })
+	for _, c := range l.clientsV2 {
+		ip := net.ParseIP(str(c, "ip"))
+		for i := range servers {
+			s := &servers[i]
+			if (s.net != nil && ip != nil && s.net.Contains(ip)) || (s.Type == "teleport" && strings.EqualFold(str(c, "type"), "teleport")) {
+				name := firstString(str(c, "display_name"), str(c, "name"), str(c, "hostname"), str(c, "ip"))
+				s.Clients = append(s.Clients, unifiv1alpha1.RemoteAccessClient{Name: name, IP: str(c, "ip"),
+					Uptime: integer(c["uptime"]), RxBytes: integer(c["rx_bytes"]), TxBytes: integer(c["tx_bytes"])})
+				break
+			}
+		}
+	}
+	out := make([]unifiv1alpha1.RemoteAccessServer, 0, len(servers))
+	for _, s := range servers {
+		sort.Slice(s.Clients, func(a, b int) bool { return s.Clients[a].IP < s.Clients[b].IP })
+		out = append(out, s.RemoteAccessServer)
+	}
+	return out
+}
+
+func firstString(vs ...string) string {
+	for _, v := range vs {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func nonEmpty(v any) any {

@@ -412,6 +412,17 @@ func (c *Client) DeviceStats(ctx context.Context) ([]Object, error) { return c.s
 // ActiveClients lists the clients connected now (stat/sta).
 func (c *Client) ActiveClients(ctx context.Context) ([]Object, error) { return c.stat(ctx, "sta") }
 
+// ClientsV2 lists the clients connected now as the v2 API has them
+// (/v2/api/site/<site>/clients/active). Unlike stat/sta it includes clients
+// connected through Teleport (type TELEPORT) and the VPN servers.
+func (c *Client) ClientsV2(ctx context.Context) ([]Object, error) {
+	var out []Object
+	if err := c.do(ctx, http.MethodGet, "/v2/api/site/"+c.site+"/clients/active", nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // Health lists the site's subsystems (stat/health): wan, www, lan, wlan, vpn.
 func (c *Client) Health(ctx context.Context) ([]Object, error) { return c.stat(ctx, "health") }
 

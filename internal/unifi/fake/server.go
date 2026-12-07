@@ -267,7 +267,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	case s.handleExtra(w, r, parts):
 		// devices, settings and backups
 	case s.handleStats(w, r, parts):
-		// stat/sta, stat/health and cmd/devmgr
+		// stat/sta, stat/health, cmd/devmgr and v2 clients/active
 	case len(parts) == 5 && parts[0] == apiPrefix && parts[3] == "stat" && parts[4] == "sysinfo": // /api/s/{site}/stat/sysinfo
 		s.ok(w, map[string]any{"version": "9.5.21", "name": "fake-console"})
 	case len(parts) == 5 && parts[0] == apiPrefix && parts[3] == "group" && parts[4] == "user" && r.Method == http.MethodPost:

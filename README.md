@@ -241,9 +241,12 @@ takes device actions as annotations.
 
 Every `observeInterval` (on the `UnifiController`, default `1m`; Helm value
 `unifiController.observeInterval`), the operator reads `stat/device`, `stat/sta` and
-`stat/health` **once per controller**, however many `Device`s there are, and writes:
+`stat/health` **once per controller**, however many `Device`s there are (and, for
+`remoteAccess`, `rest/networkconf`, the `teleport` setting and `v2 clients/active`),
+and writes:
 
-- **`UnifiController.status.site`**: the WAN and the client counts.
+- **`UnifiController.status.site`**: the WAN, the client counts, and the ways in from
+  away.
 
   ```yaml
   site:
@@ -257,10 +260,24 @@ Every `observeInterval` (on the `UnifiController`, default `1m`; Helm value
       uptime: 86000           # seconds the internet has been up
       availability: "99.98"   # WAN uptime percentage, when UniFi reports it
     clients: {wired: 2, wireless: 1}
+    remoteAccess:
+    - type: teleport          # or wireguard, openvpn, l2tp
+      name: Teleport
+      subnet: 192.168.3.1/24
+      clients:
+      - {name: "UTR 90:41:b2:ac:15:86", ip: 192.168.3.6, uptime: 583, rxBytes: 55055532, txBytes: 264517032}
+    - type: wireguard
+      name: WireGuard
+      subnet: 192.168.5.1/24
+      port: 51820
     observedAt: "2026-12-02T10:00:00Z"
   ```
 
-  `wan` is left out when no gateway reports one.
+  `wan` is left out when no gateway reports one. `remoteAccess` lists the remote-user
+  VPN servers (networks of purpose `remote-user-vpn`) and Teleport that are on, each with
+  the clients connected through it now: those of `v2 clients/active` with an address in
+  its subnet, and for Teleport also those of type `TELEPORT`. It's left out when the
+  controller doesn't serve those (the rest of `status.site` is still written).
 
 - **`Device.status.observed`**: the device's own state, its ports (switches and
   gateways) with the wired clients on each, and its wireless clients (access points).
