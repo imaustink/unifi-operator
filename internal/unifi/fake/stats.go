@@ -11,7 +11,12 @@ import (
 // Live state served by the fake: devices are the "device" collection (with
 // port_table, state, upgradable, ... as seeded), connected clients the "sta"
 // collection (stat/sta) and site subsystems the "health" collection
-// (stat/health). Seed them with Seed.
+// (stat/health). Seed them with Seed. The v2 client list
+// (v2/clients/active), which also has Teleport and VPN clients, is the
+// ClientsActive collection.
+
+// ClientsActive is the collection served as v2 clients/active.
+const ClientsActive = "clients-active"
 
 const (
 	statSegment = "stat"
@@ -41,9 +46,15 @@ func (s *Server) DevMgrCommands() []map[string]any {
 	return out
 }
 
-// handleStats serves stat/sta, stat/health and cmd/devmgr. It reports whether
-// it handled the request.
+// handleStats serves stat/sta, stat/health, cmd/devmgr and v2 clients/active.
+// It reports whether it handled the request.
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, parts []string) bool {
+	if len(parts) == 6 && parts[0] == "v2" && parts[4] == "clients" && parts[5] == "active" && r.Method == http.MethodGet {
+		// /v2/api/site/{site}/clients/active: bare JSON, no envelope
+		s.Requests["GET v2/clients/active"]++
+		writeJSON(w, http.StatusOK, s.list(ClientsActive))
+		return true
+	}
 	if len(parts) != 5 || parts[0] != apiPrefix {
 		return false
 	}
